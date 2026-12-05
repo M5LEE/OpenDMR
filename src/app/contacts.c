@@ -209,8 +209,8 @@ static void list_draw_show(void)
     char position[24];
 
     snprintf(position, sizeof(position), "%d/%d", (int)(selected + 1), count);
-    list_view_draw_title(list_title(), ((count > 0) ? position : NULL));
-    bottom_bar_draw_soft_keys(text(TEXT_UI_SELECT), text(TEXT_UI_BACK));
+    bars_draw_title(list_title(), ((count > 0) ? position : NULL));
+    bars_draw_keys(text(TEXT_UI_SELECT), text(TEXT_UI_BACK));
 
     if (count == 0) {
         list_view_row_t row = {.icon = ICONS_COUNT, .name = text(TEXT_LIST_EMPTY), .dimmed = true};
@@ -327,13 +327,13 @@ static void actions_draw(void)
     int32_t selected = *ui_state();
 
     selected_name(name, sizeof(name));
-    list_view_draw_title(name, NULL);
+    bars_draw_title(name, NULL);
     for (int i = 0; i < action_count(); i++) {
         list_view_row_t row = {.icon = ICONS_COUNT, .name = text(action_labels[i]), .selected = (i == selected)};
 
         list_view_draw_row(i, &row);
     }
-    bottom_bar_draw_soft_keys(text(TEXT_UI_SELECT), text(TEXT_UI_BACK));
+    bars_draw_keys(text(TEXT_UI_SELECT), text(TEXT_UI_BACK));
 }
 
 static const ui_screen_t actions_screen = {
@@ -581,16 +581,16 @@ static void details_draw_rows(void)
 static void details_draw(void)
 {
     if (details.state == DETAILS_EDIT) {
-        list_view_draw_title(text(details.is_new ? TEXT_NEW_CONTACT : TEXT_EDIT_CONTACT), NULL);
+        bars_draw_title(text(details.is_new ? TEXT_NEW_CONTACT : TEXT_EDIT_CONTACT), NULL);
         details_draw_rows();
-        bottom_bar_draw_soft_keys(text(TEXT_UI_SAVE), text(TEXT_UI_BACK));
+        bars_draw_keys(text(TEXT_UI_SAVE), text(TEXT_UI_BACK));
         return;
     }
 
     // No place for a new contact, or it could not be read
-    list_view_draw_title(text(details.is_new ? TEXT_NEW_CONTACT : TEXT_EDIT_CONTACT), NULL);
+    bars_draw_title(text(details.is_new ? TEXT_NEW_CONTACT : TEXT_EDIT_CONTACT), NULL);
     list_view_draw_text(text((details.state == DETAILS_FULL) ? TEXT_LIST_FULL : TEXT_ERROR), NULL, THEME_COLOUR_TEXT);
-    bottom_bar_draw_soft_keys(text(TEXT_UI_OK), NULL);
+    bars_draw_keys(text(TEXT_UI_OK), NULL);
 }
 
 const ui_screen_t contact_details_screen = {

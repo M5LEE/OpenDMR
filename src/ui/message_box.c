@@ -92,17 +92,17 @@ static void draw(void)
     if (!b) {
         return;
     }
-    list_view_draw_title(b->title, NULL);
+    bars_draw_title(b->title, NULL);
     list_view_draw_text(b->line1, b->line2, (b->colour == THEME_COLOUR_BACKGROUND) ? THEME_COLOUR_TEXT : b->colour);
     switch (b->buttons) {
         case MESSAGE_BOX_OK:
-            bottom_bar_draw_soft_keys(text(TEXT_UI_OK), NULL);
+            bars_draw_keys(text(TEXT_UI_OK), NULL);
             break;
         case MESSAGE_BOX_YES_NO:
-            bottom_bar_draw_soft_keys(text(TEXT_YES), text(TEXT_NO));
+            bars_draw_keys(text(TEXT_YES), text(TEXT_NO));
             break;
         default:
-            bottom_bar_draw_soft_keys(NULL, NULL);
+            bars_draw_keys(NULL, NULL);
             break;
     }
 }

@@ -5,7 +5,8 @@ colours the indexes with a theme's 16 colours: the screens as the radio draws th
 anti-aliased text edges when it draws them (theme.h: the nearest colours): each screen is drawn again under
 each, and the CPS takes the capture of a theme as dark as the one shown.
 
-The radio on the VFO screen, its theme set back at the end. It transmits for a second (the transmit screen) only with
+Needs a firmware with the 4 bit palette frame buffer (0.11.0 and older): the true colour one has no indexes to
+colour (fshot.py reads it strip by strip). The radio on the VFO screen, its theme set back at the end. It transmits for a second (the transmit screen) only with
 --tx.
 
   py tools/debug/fscreens.py --port COM22 --out screens.json [--elf src/build/opendmr.elf] [--tx] [--png dir]

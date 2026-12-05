@@ -100,7 +100,8 @@ void ysf_tx_vd2(const ysf_fich_t *f, const uint8_t dch[10], const uint8_t voice[
 // command a YSF hotspot's gateway decodes to change rooms. Written as raw channel bits, not vocoded audio.
 void ysf_tx_vd2_dtmf(const ysf_fich_t *f, const uint8_t dch[10], uint8_t symbol, uint8_t out[YSF_FRAME_DIBITS]);
 // the DCH of V/D mode 2 frame fn (FT 6): 0 dst, 1 src, 2 downlink, 3 uplink, 4 Rem1+2, 5 Rem3+Rem4 (radio_id, 5
-// characters), 6 DT1 (zeros)
+// characters, in Rem4), 6 DT1 (as MMDVM_CM's DMR2YSF)
+#define YSF_RADIO_ID "*****" // our Rem4: MMDVM_CM DMR2YSF's default RadioID (Yaesu radios show its calls' callsigns)
 void ysf_vd2_dch(int fn, const char *dst, const char *src, const char *radio_id, uint8_t out[10]);
 // 10 bytes of a callsign field as text: trailing spaces cut, NUL terminated (out 11 bytes)
 void ysf_callsign(const uint8_t in[10], char out[11]);

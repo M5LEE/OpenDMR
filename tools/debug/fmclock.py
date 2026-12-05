@@ -20,11 +20,10 @@ def main():
     radio = dm32dbg.Radio('COM6')
 
     def w(reg, value):
-        radio.debug(b'Z', bytes([reg, value >> 8, value & 0xFF]), 3)
+        radio.fm_write(reg, value)
 
     def r(reg):
-        x = radio.debug(b'Y', bytes([reg]), 5)
-        return (x[3] << 8) | x[4]
+        return radio.fm_read(reg)
 
     for direct in (0, 1):
         for mode, name in CLOCKS.items():

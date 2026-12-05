@@ -213,9 +213,14 @@ bool fm_broadcast_poll_rds(void)
     if (!is_on || seeking || !chip_read(REG_STATUS, &status) || ((status & STATUS_RDSR) == 0)) {
         return false;
     }
-    chip_read(REG_RSSI, &errors);
+    // a read that failed on the I2C bus (#320): the group dropped, not taken with that block 0
+    if (!chip_read(REG_RSSI, &errors)) {
+        return false;
+    }
     for (int i = 0; i < 4; i++) {
-        chip_read(REG_RDS_A + i, &block[i]);
+        if (!chip_read(REG_RDS_A + i, &block[i])) {
+            return false;
+        }
     }
     if (errors & RSSI_BLERB) {
         return false; // the group type is not certain

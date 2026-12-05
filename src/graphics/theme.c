@@ -45,13 +45,14 @@
 #include "theme.h"
 #include "framebuffer.h"
 #include "panel.h"
+#include "paint.h"
 #include "flash.h"
 #include "custom_data.h"
 #include "text.h"
 #include "themes/themes.h"
 
-// Text on these is drawn without anti-aliasing (its edges would take the greys made for the background)
-#define SOLID_BACKGROUNDS ((1U << THEME_COLOUR_ACCENT) | (1U << THEME_COLOUR_RX) | (1U << THEME_COLOUR_TX) |                            (1U << THEME_COLOUR_WARNING))
+#define CARD_MIX_DARK  20 // of 256: the card's colour from the background towards white (dark) or the panel
+#define CARD_MIX_LIGHT 15
 
 #define USER_VERSION   1
 #define USER_HEADER    4
@@ -69,8 +70,9 @@ typedef struct {
     uint8_t rgb[THEME_COLOUR_COUNT * 3];
 } user_entry_t; // as in the flash: 68 bytes
 
-static uint16_t palette[16];
+static uint16_t native[THEME_COLOUR_COUNT]; // the colours in the display's format (theme_colour())
 static uint32_t colours[THEME_COLOUR_COUNT]; // of the theme in use (RGB888)
+static uint16_t card;                        // theme_card()
 static uint8_t current = 0;
 static uint32_t user_address; // of the first entry; 0: no block
 static uint8_t user_count;
@@ -227,10 +229,18 @@ void theme_set(uint8_t id)
     }
     current = id;
     for (int i = 0; i < THEME_COLOUR_COUNT; i++) {
-        palette[i] = panel_rgb888_to_native(colours[i]);
+        native[i] = panel_rgb888_to_native(colours[i]);
     }
-    fb_set_solid_backgrounds(SOLID_BACKGROUNDS);
-    fb_set_palette(palette); // the buffer holds palette entries: the whole screen takes the new colours
+    // a card a little lighter than the background on a dark theme, a little bluer on a light one: from the theme's
+    // own colours, so the user's themes get theirs too
+    card = paint_mix(native[THEME_COLOUR_BACKGROUND],
+                     theme_dark() ? panel_rgb888_to_native(0xFFFFFF) : native[THEME_COLOUR_PANEL],
+                     theme_dark() ? CARD_MIX_DARK : CARD_MIX_LIGHT);
+}
+
+uint16_t theme_card(void)
+{
+    return card;
 }
 
 uint8_t theme_current(void)
@@ -251,7 +261,7 @@ bool theme_dark(void)
 
 uint16_t theme_colour(theme_colour_t colour)
 {
-    return palette[(colour < THEME_COLOUR_COUNT) ? colour : THEME_COLOUR_TEXT];
+    return native[(colour < THEME_COLOUR_COUNT) ? colour : THEME_COLOUR_TEXT];
 }
 
 

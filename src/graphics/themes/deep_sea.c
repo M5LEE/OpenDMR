@@ -44,12 +44,12 @@ const theme_t theme_deep_sea = {
         0xCFE3F1, // labels
         0xF4FAFF, // second text
         0xF4FAFF, // text
-        0x00B4D8, // accent
+        0x0A84FF, // accent: the usual system blue
         0x9BE15D, // receive
         0xFF5D5D, // transmit
         0xFFC145, // warning
         0xFFFFFF, // on the receive / transmit / warning fills
-        0x04111C, // on the accent
+        0xFFFFFF, // on the accent
         0x0E2A44, // panel
         0xF4FAFF, // panel text
         0xC2DEF2, // panel labels

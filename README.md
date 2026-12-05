@@ -6,7 +6,7 @@
 源码公开：非商业用途可以自由使用、修改、传播；商用须经作者同意（见「许可」）。
 
 - 在 FreeRTOS 上重写，功能从 RA4FHE（Alexey）的 OpenDM32（OpenGD77 的 DM-32 移植，uC/OS-III）搬过来；
-- 界面重新设计（240×320 原生分辨率，中文 / English / Español）；
+- 界面重新设计：240×320 原生分辨率的真彩卡片界面，六个主题；界面语言中文 / English / Español / Türkçe；
 - DMR 用我们自己的 AMBE+2 兼容声码器（子模块 `vocoder/`），P25 用我们自己的 IMBE 声码器和空中接口（子模块 `p25/`），
   **不含任何原厂代码**。
 
@@ -14,12 +14,12 @@
 DMR 热点（MMDVM）、VOX、可自定义的按键……见 [使用说明书](docs/manual.md)。
 
 <p align="center">
-  <img src="docs/manual/zh/channel.png" width="240" alt="DMR 接收">
+  <img src="docs/manual/zh/channel-idle.png" width="240" alt="信道">
   <img src="docs/manual/zh/vfo-idle.png" width="240" alt="VFO">
   <img src="docs/manual/zh/main-menu.png" width="240" alt="主菜单">
 </p>
 <p align="center">
-  <img src="docs/manual/zh/last-heard.png" width="240" alt="最近通话">
+  <img src="docs/manual/zh/dual-watch.png" width="240" alt="双守">
   <img src="docs/manual/zh/gps.png" width="240" alt="GPS">
   <img src="docs/manual/zh/fm-radio.png" width="240" alt="FM 收音机">
 </p>

@@ -151,8 +151,8 @@ $(BUILD)/%.o: %.S
 # version for the radio info the CPS reads, so it is built every time too (the flag changes with git, which make does
 # not see)
 GITVERSION := $(shell git rev-parse --short HEAD 2>/dev/null)
-$(BUILD)/app/firmware_info.o $(BUILD)/services/cable_link.o $(BUILD)/services/debug_log.o: CFLAGS += $(if $(GITVERSION),-DGITVERSION=$(GITVERSION))
-$(BUILD)/app/firmware_info.o $(BUILD)/services/cable_link.o $(BUILD)/services/debug_log.o: FORCE
+$(BUILD)/app/firmware_info.o $(BUILD)/app/cli.o $(BUILD)/services/cable_link.o $(BUILD)/services/debug_log.o: CFLAGS += $(if $(GITVERSION),-DGITVERSION=$(GITVERSION))
+$(BUILD)/app/firmware_info.o $(BUILD)/app/cli.o $(BUILD)/services/cable_link.o $(BUILD)/services/debug_log.o: FORCE
 
 ifneq ($(DEBUG_LANG_JSON),)
 $(BUILD)/services/language.o: CFLAGS += -DDEBUG_LANG -I$(BUILD)

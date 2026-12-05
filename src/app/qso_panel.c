@@ -42,30 +42,98 @@
 #include "icons.h"
 #include "text.h"
 #include "radio.h"
+#include "frame_values.h"
 #include "codeplug.h"
 #include "codeplug_text.h"
 #include "last_heard.h"
 #include "dmr_ids.h"
 #include "position.h"
 #include "extra_options.h"
+#include "systime.h"
+#include "vfo_screen.h"
 #include "qso_panel.h"
 
-// Fixed lines, whatever is known (the position comes a second or two into a call: nothing moves when it does)
-#define TOP_Y        44  // the channel or VFO name as the VFO screen's "VFO A" (vfo_screen.c TOP_Y), the ID on the right
-#define CALLSIGN_Y   63
-#define SEPARATOR_Y  216
-#define TG_Y         221
+// Fixed lines, whatever is known (the position comes a second or two into a call: nothing moves when it does). The
+// card style (widgets.h): the caller on a plain card (no colour edge), the chips under it (the talk group, the
+// call's time, the NAC or RAN); the frequencies at the card's foot; the caller's position beside the country
+#define CARD_Y       60
+#define CARD_H       154 // the callsign, the three lines (name, place, country), the frequencies at its foot
+#define CARD_H_SHORT 96  // a mode with callsigns only (M17, YSF, D-STAR): the callsign, the frequencies
+#define IN_X         (WIDGET_SAFE + 10) // as the channel screen's name card
+#define CALLSIGN_Y   (CARD_Y - 2) // roboto44_bold's line top: its capitals' ink from row 8 of the card
+#define CHIPS_GAP    8            // under the card
+#define FOOT_LINE    32  // the frequencies' hairline from the card's bottom
+#define FOOT_TEXT    26  // their text line's top from the card's bottom
 #define S_METER_Y    250 // the compact one, as on the channel and VFO screens
 #define ALL_CALL     0xFFFFFF
 
-enum { DETAIL_NAME = 0, DETAIL_PLACE, DETAIL_COUNTRY, DETAIL_POSITION, DETAILS };
+enum {
+    DETAIL_NAME = 0,
+    DETAIL_PLACE,
+    DETAIL_COUNTRY,
+    DETAILS
+};
 
-static const int32_t DETAIL_Y[DETAILS] = {115, 142, 166, 190};
+static const int32_t DETAIL_Y[DETAILS] = {CARD_Y + 46, CARD_Y + 73, CARD_Y + 95};
 
-static const font_t *const DETAIL_FONTS[DETAILS] = {&font_roboto22, &font_roboto20, &font_roboto20, &font_roboto20};
+static const font_t *const DETAIL_FONTS[DETAILS] = {&font_roboto24_bold, &font_roboto20, &font_roboto20};
+
+// The channel's frequencies at the foot of the caller's card, under a hairline: the receive one in the text colour,
+// the transmit one in its colour, as the dual watch shows them (Saira 17; "--": receive only; "RX" / "TX" labels: no
+// room for both); none on a channel with the frequencies hidden
+static void draw_frequencies(int32_t card_bottom)
+{
+    static codeplug_channel_t channel; // not on the UI task's stack
+    const freq_style_t *style = &FREQ_STYLE_DUAL_WATCH;
+    const int32_t top = card_bottom - FOOT_TEXT;
+    const int32_t baseline = top + font_roboto17.ascent;
+    char shown[16];
+
+    if (!fb_strip_hits(card_bottom - FOOT_LINE - 2, card_bottom) || !radio_get_channel(&channel) ||
+        (!vfo_screen_is_home() && extra_option(EXTRA_OPTION_HIDE_FREQUENCY))) {
+        return;
+    }
+    separator_draw(IN_X, card_bottom - FOOT_LINE, FB_WIDTH - WIDGET_SAFE - 10 - IN_X);
+    for (int tx = 0; tx < 2; tx++) {
+        uint32_t frequency = tx ? channel.tx_freq : channel.rx_freq;
+
+        if (tx && codeplug_channel_rx_only(&channel)) {
+            snprintf(shown, sizeof(shown), "--");
+        } else {
+            snprintf(shown, sizeof(shown), "%lu.%05lu", (unsigned long)(frequency / 100000),
+                     (unsigned long)(frequency % 100000));
+        }
+        (void)freq_text_draw(tx ? (FB_WIDTH / 2) + 6 : IN_X, baseline - style->large->ascent, shown, style,
+                             tx ? THEME_COLOUR_TX : THEME_COLOUR_TEXT);
+    }
+}
 
 static const theme_colour_t DETAIL_COLOURS[DETAILS] = {THEME_COLOUR_TEXT, THEME_COLOUR_TEXT_LABEL,
-                                                       THEME_COLOUR_TEXT_LABEL, THEME_COLOUR_TEXT_SECOND};
+                                                       THEME_COLOUR_TEXT_LABEL};
+
+// The chips under the caller's card, left to right while they fit (a long talk group name first)
+typedef struct {
+    int32_t x;
+    int32_t y;
+} chips_t;
+
+static void chip_add(chips_t *chips, icons_id_t icon, const char *chip_text, theme_colour_t colour, bool strong)
+{
+    const font_t *font = &font_roboto17;
+
+    if (chip_text && chip_text[0] && ((chips->x + chip_width(icon, chip_text, font)) <= (FB_WIDTH - WIDGET_SAFE))) {
+        chips->x = chip_draw_icon(chips->x, chips->y, icon, chip_text, font, colour, strong);
+    }
+}
+
+static void chip_add_time(chips_t *chips)
+{
+    uint32_t s = frame_call_seconds();
+    char buffer[12];
+
+    snprintf(buffer, sizeof(buffer), "%lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
+    chip_add(chips, ICONS_COUNT, buffer, THEME_COLOUR_TEXT_DIM, false);
+}
 
 static uint32_t info_id = 0; // the caller of info (the database is read once a caller)
 static bool info_found = false;
@@ -143,17 +211,15 @@ static void group_name(uint32_t tg, char *out, size_t size)
     }
 }
 
-static void draw(const dmr_call_t *call, const char *mode, const char *status_item, const char *status_item2,
+static void draw(const dmr_call_t *call, const char *mode, const char *status_item, const char *bottom_right,
                  const char *channel_name, const char *power, const char *tg_right)
 {
-    const int32_t x = WIDGET_MARGIN;
-    const int32_t width = FB_WIDTH - (2 * WIDGET_MARGIN);
     bool private_call = ((call->tg_or_pc >> 24) == LAST_HEARD_PC_FLAG);
     uint32_t called = call->tg_or_pc & 0xFFFFFF;
     const font_t *call_font; // callsign_font()
-    status_bar_data_t status = {.state = STATUS_BAR_RECEIVING};
+    bars_status_t status = {.state = BARS_RECEIVING};
     s_meter_data_t meter = {.active = true, .open = true, .compact = true};
-    bottom_bar_data_t bottom = {.mode = mode, .item1 = power, // as the screen's (NXDN48: 6.25 kHz)
+    bars_mode_t bottom = {.mode = mode, .item1 = power, // as the screen's (NXDN48: 6.25 kHz)
                                 .item2 = (mode && (strcmp(mode, "NXDN") == 0)) ? "6.25K" : "12.5K"};
     char caller[LAST_HEARD_TEXT_SIZE];
     char callsign[LAST_HEARD_TEXT_SIZE];
@@ -164,17 +230,24 @@ static void draw(const dmr_call_t *call, const char *mode, const char *status_it
     char line[40];
     char tg_name[LAST_HEARD_TEXT_SIZE] = "";
     const char *details[DETAILS];
-    int32_t lx;
 
-    s_meter_set_signal(&meter, radio_signal_dbm());
-    status.signal_bars = s_meter_bars(&meter);
+    s_meter_set_signal(&meter, frame_signal_dbm());
     status.item1 = status_item;
-    status.item2 = status_item2;
     status.item1_bold = true;
-    status_bar_draw(&status);
+    if (bottom_right) { // DMR: the timeslot and colour code where the channel and VFO screens have them
+        bottom.item2 = NULL;
+        bottom.right = bottom_right;
+    }
+    bars_draw_status(&status);
 
     caller_text(call->source, caller, sizeof(caller));
-    if (caller[0] == '\0') {
+    // no identity: source 0 or the all-call address (only P25 draws such a call: an LDU1 without a source, #324;
+    // the DMR and NXDN screens draw none with source 0)
+    if ((call->source == 0) || (call->source == ALL_CALL)) {
+        snprintf(callsign, sizeof(callsign), "%s", text(TEXT_UNKNOWN));
+        rest[0] = '\0';
+        id[0] = '\0';
+    } else if (caller[0] == '\0') {
         snprintf(callsign, sizeof(callsign), "%lu", (unsigned long)call->source);
         rest[0] = '\0';
         id[0] = '\0'; // the number is already the large line
@@ -201,21 +274,18 @@ static void draw(const dmr_call_t *call, const char *mode, const char *status_it
         }
     }
 
-    // The channel (or VFO) on the left, the caller's ID on the right
-    lx = 0;
-    if (id[0]) {
-        draw_text(x + width, TOP_Y, id, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
-        lx = font_text_width(&font_roboto17, id) + 12;
-    }
-    if (channel_name && channel_name[0]) {
-        draw_text_fitted(x, TOP_Y, channel_name, &font_roboto17_bold, width - lx, THEME_COLOUR_TEXT);
-    }
+    // The channel (or VFO) on the left, the caller's ID on the right: the page's header line (card.c)
+    header_line_draw(HEADER_LINE_Y, channel_name, id);
 
-    call_font = callsign_font(callsign, width);
-    draw_text(x, CALLSIGN_Y + (font_roboto44_bold.ascent - call_font->ascent), callsign, call_font, FONT_ALIGN_LEFT,
+    // The caller's card: the callsign large, the lines known under it
+    const int32_t in_width = FB_WIDTH - WIDGET_SAFE - 8 - IN_X;
+
+    card_draw(CARD_Y, CARD_Y + CARD_H, CARD_RADIUS, false, 0);
+    draw_frequencies(CARD_Y + CARD_H);
+    call_font = callsign_font(callsign, in_width);
+    draw_text(IN_X, CALLSIGN_Y + (font_roboto44_bold.ascent - call_font->ascent), callsign, call_font, FONT_ALIGN_LEFT,
               THEME_COLOUR_TEXT);
 
-    // The caller's lines known
     look_up(call->source);
     details[DETAIL_NAME] = rest;
     place[0] = '\0';
@@ -225,62 +295,53 @@ static void draw(const dmr_call_t *call, const char *mode, const char *status_it
     }
     details[DETAIL_PLACE] = place;
     details[DETAIL_COUNTRY] = country;
-    location[0] = '\0';
-    if (call->has_location) { // the caller's position (ETSI GPS Info LC): distance and direction, or coordinates
+
+    // The caller's position (ETSI GPS Info LC), when the call carries it: on the country's line, on the right (its
+    // icon, the distance and direction, or the coordinates), the country before it
+    int32_t country_width = in_width;
+
+    if (call->has_location && fb_strip_hits(DETAIL_Y[DETAIL_COUNTRY] - 4, DETAIL_Y[DETAIL_COUNTRY] + 28)) {
+        const font_t *font = DETAIL_FONTS[DETAIL_COUNTRY];
+        int32_t right = IN_X + in_width;
+
         position_format(location, sizeof(location), call->latitude_e5, call->longitude_e5);
+        if (font_text_width(font, location) > ((in_width * 2) / 3)) {
+            position_format_short(location, sizeof(location), call->latitude_e5, call->longitude_e5);
+        }
+        right -= font_text_width(font, location);
+        draw_text(right, DETAIL_Y[DETAIL_COUNTRY], location, font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
+        right -= ICONS_WIDTH + 4;
+        icons_draw(right, DETAIL_Y[DETAIL_COUNTRY] + ((font->line_height - ICONS_SIZE) / 2), ICONS_LOCATION,
+                   THEME_COLOUR_RX);
+        country_width = right - 10 - IN_X;
     }
-    details[DETAIL_POSITION] = location;
-
     for (int i = 0; i < DETAILS; i++) {
-        const font_t *font = DETAIL_FONTS[i];
-        int32_t tx = x;
-
-        if (i == DETAIL_POSITION) { // its pin always, lit when the call carries the position
-            tx += icons_draw(x, DETAIL_Y[i] + ((font->line_height - ICONS_SIZE) / 2), ICONS_LOCATION,
-                             (details[i][0] ? THEME_COLOUR_RX : THEME_COLOUR_OFF)) +
-                  6;
-            if (details[i][0] && (font_text_width(font, location) > (x + width - tx))) {
-                position_format_short(location, sizeof(location), call->latitude_e5, call->longitude_e5);
-            }
-        }
-        if (details[i][0]) {
-            draw_text_fitted(tx, DETAIL_Y[i], details[i], font, x + width - tx, DETAIL_COLOURS[i]);
+        if (details[i][0] && ((i != DETAIL_COUNTRY) || (country_width > 0))) {
+            draw_text_fitted(IN_X, DETAIL_Y[i], details[i], DETAIL_FONTS[i],
+                             (i == DETAIL_COUNTRY) ? country_width : in_width, DETAIL_COLOURS[i]);
         }
     }
 
-    draw_hline(x, SEPARATOR_Y, width, THEME_COLOUR_LINE);
-    lx = x + icons_draw(x, TG_Y + 5, (private_call ? ICONS_CONTACT : ICONS_TALKGROUP), THEME_COLOUR_TEXT_LABEL) + 8;
-    int32_t tg_end = x + width;
+    // The chips: the talk group (its name, the number after it), the call's time, the NAC / RAN (tg_right)
+    chips_t chips = {.x = WIDGET_SAFE, .y = CARD_Y + CARD_H + CHIPS_GAP};
 
-    if (tg_right) { // P25: the NAC of the call, right
-        draw_text(x + width, TG_Y + 2, tg_right, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
-        tg_end -= font_text_width(&font_roboto17, tg_right) + 10;
+    chip_add(&chips, (private_call ? ICONS_CONTACT : ICONS_TALKGROUP), (tg_name[0] ? tg_name : line), THEME_COLOUR_RX,
+             true);
+    if (tg_name[0]) {
+        chip_add(&chips, ICONS_COUNT, line, THEME_COLOUR_TEXT_DIM, false);
     }
-    if (tg_name[0]) { // its contact: the name, the number after it in small (as the channel screen)
-        int32_t number_width = font_text_width(&font_roboto17, line) + 10;
-        int32_t name_width = font_text_width(&font_roboto20, tg_name);
-
-        if (name_width > (tg_end - lx - number_width)) {
-            name_width = tg_end - lx - number_width;
-        }
-        draw_text_fitted(lx, TG_Y, tg_name, &font_roboto20, name_width, THEME_COLOUR_TEXT);
-        draw_text(lx + name_width + 10, TG_Y + 2, line, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-    } else {
-        draw_text_fitted(lx, TG_Y, line, &font_roboto20, tg_end - lx, THEME_COLOUR_TEXT);
-    }
-
+    chip_add_time(&chips);
+    chip_add(&chips, ICONS_COUNT, tg_right, THEME_COLOUR_TEXT_DIM, false);
     s_meter_draw(S_METER_Y, &meter);
-    bottom_bar_draw(&bottom);
+    bars_draw_mode(&bottom);
 }
 
 void qso_panel_draw(const dmr_call_t *call, const char *channel_name, uint8_t colour_code, const char *power)
 {
-    char ts_text[8];
-    char cc_text[8];
+    char ts_cc[16];
 
-    snprintf(ts_text, sizeof(ts_text), "TS%d", call->timeslot + 1);
-    snprintf(cc_text, sizeof(cc_text), "CC%u", (unsigned)colour_code);
-    draw(call, "DMR", ts_text, cc_text, channel_name, power, NULL);
+    snprintf(ts_cc, sizeof(ts_cc), "TS%d  CC%u", call->timeslot + 1, (unsigned)colour_code);
+    draw(call, "DMR", NULL, ts_cc, channel_name, power, NULL);
 }
 
 void qso_panel_draw_p25(const p25_call_t *call, const char *channel_name, const char *power)
@@ -305,39 +366,31 @@ void qso_panel_draw_p25(const p25_call_t *call, const char *channel_name, const 
 static void draw_callsign_call(const char *mode, const char *src, const char *to, const char *status_item,
                                const char *to_right, const char *channel_name, const char *power)
 {
-    const int32_t x = WIDGET_MARGIN;
-    const int32_t width = FB_WIDTH - (2 * WIDGET_MARGIN);
     const font_t *call_font; // callsign_font()
-    status_bar_data_t status = {.state = STATUS_BAR_RECEIVING};
+    bars_status_t status = {.state = BARS_RECEIVING};
     s_meter_data_t meter = {.active = true, .open = true, .compact = true};
-    bottom_bar_data_t bottom = {.mode = mode, .item1 = power, .item2 = "12.5K"};
+    bars_mode_t bottom = {.mode = mode, .item1 = power, .item2 = "12.5K"};
     const char *callsign = src[0] ? src : mode;
 
-    s_meter_set_signal(&meter, radio_signal_dbm());
-    status.signal_bars = s_meter_bars(&meter);
+    s_meter_set_signal(&meter, frame_signal_dbm());
     status.item1 = status_item;
     status.item1_bold = true;
-    status_bar_draw(&status);
+    bars_draw_status(&status);
 
-    if (channel_name && channel_name[0]) {
-        draw_text_fitted(x, TOP_Y, channel_name, &font_roboto17_bold, width, THEME_COLOUR_TEXT);
-    }
-    call_font = callsign_font(callsign, width);
-    draw_text(x, CALLSIGN_Y + (font_roboto44_bold.ascent - call_font->ascent), callsign, call_font, FONT_ALIGN_LEFT,
+    header_line_draw(HEADER_LINE_Y, channel_name, NULL);
+    card_draw(CARD_Y, CARD_Y + CARD_H_SHORT, CARD_RADIUS, false, 0);
+    draw_frequencies(CARD_Y + CARD_H_SHORT);
+    call_font = callsign_font(callsign, FB_WIDTH - WIDGET_SAFE - 8 - IN_X);
+    draw_text(IN_X, CALLSIGN_Y + (font_roboto44_bold.ascent - call_font->ascent), callsign, call_font, FONT_ALIGN_LEFT,
               src[0] ? THEME_COLOUR_TEXT : THEME_COLOUR_TEXT_LABEL);
 
-    draw_hline(x, SEPARATOR_Y, width, THEME_COLOUR_LINE);
-    int32_t lx = x + icons_draw(x, TG_Y + 5, ICONS_TALKGROUP, THEME_COLOUR_TEXT_LABEL) + 8;
-    int32_t right = x + width;
-    if (to_right) {
-        draw_text(right, TG_Y + 2, to_right, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
-        right -= 80;
-    }
-    if (to[0]) {
-        draw_text_fitted(lx, TG_Y, to, &font_roboto20, right - lx, THEME_COLOUR_TEXT);
-    }
+    // The chips: to whom, the call's time, the DG-ID or the repeater (to_right)
+    chips_t chips = {.x = WIDGET_SAFE, .y = CARD_Y + CARD_H_SHORT + CHIPS_GAP};
+    chip_add(&chips, ICONS_TALKGROUP, to, THEME_COLOUR_RX, true);
+    chip_add_time(&chips);
+    chip_add(&chips, ICONS_COUNT, to_right, THEME_COLOUR_TEXT_DIM, false);
     s_meter_draw(S_METER_Y, &meter);
-    bottom_bar_draw(&bottom);
+    bars_draw_mode(&bottom);
 }
 
 void qso_panel_draw_m17(const m17_call_t *call, const char *channel_name, const char *power)

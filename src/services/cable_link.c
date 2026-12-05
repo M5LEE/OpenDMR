@@ -45,7 +45,6 @@
 #include "uart.h"
 #include "systime.h"
 #include "cable_link.h"
-#include "debug.h"
 #include "flash.h"
 #include "hal.h"
 #include "settings.h"
@@ -121,7 +120,7 @@ static uint32_t fast_since = 0;
 
 static int32_t write_sector = SECTOR_NONE;
 static bool write_raw = false; // write_sector is a raw sector of the language area (CPS_RAW_SECTOR)
-static uint8_t sector_buffer[FLASH_SECTOR_SIZE]; // also the debug commands' (cable_link_sector_buffer())
+static uint8_t sector_buffer[FLASH_SECTOR_SIZE]; // also the packed read's and the font upload's
 
 static StaticTask_t task_tcb;
 static StackType_t task_stack[512];
@@ -161,6 +160,19 @@ static uint32_t expected_length(uint32_t received)
     if (request[0] == 'R') {
         return 8;
     }
+    // an 'X' header not complete yet (#323): waited for, not taken after a short pause with the bytes of an earlier
+    // request still in the buffer (a request that stops there is refused when it times out)
+    if (request[0] == 'X') {
+        if (received < 2) {
+            return 2;
+        }
+        if (request[1] == CPS_WRITE_PREPARE) {
+            return 5;
+        }
+        if (((request[1] == CPS_WRITE_DATA) || (request[1] == CPS_WRITE_EEPROM)) && (received < 8)) {
+            return 8;
+        }
+    }
     if (((request[0] == 'X') || (request[0] == 'W')) && (received >= 8) &&
         ((request[1] == CPS_WRITE_DATA) || (request[1] == CPS_WRITE_EEPROM))) {
         uint32_t length = 8 + ((request[6] << 8) | request[7]);
@@ -172,25 +184,11 @@ static uint32_t expected_length(uint32_t received)
     if ((request[0] == 'D') && (received >= 2) && (request[1] == 'U')) {
         return 6; // 'D' 'U' "UPD!": the firmware update
     }
-    if ((request[0] == 'D') && (received >= 2)) {
-        // the test interface (app/test_link.c): its length known, no wait for the line to go quiet
-        switch (request[1]) {
-            case 'k': return 5; // a key
-            case 'q': return 2; // the state
-            case 'a': return 6; // a test APRS beacon
-            case 'd': return 5; // a test data burst
-            case 'p': return 2; // an APRS-over-DMR position report
-            case 's': return (received < 7) ? 7 : (7 + request[6]); // a text message: its text's length in octet 6
-            case 'f': return 3; // the DMR text messages' format
-            case 'n': return 9; // a notice
-            default: break;
-        }
-    }
-    if ((request[0] == 'D') && (received >= 2) && (request[1] == 'g')) {
-        return 5; // 'D' 'g' and a 3 byte DMR ID: the APRS-over-DMR gateway (test_link.c)
-    }
-    if ((request[0] == 'D') && (received >= 2) && (request[1] == 'w')) {
-        return 3; // 'D' 'w' and the AFSK / DMR / both selector (test_link.c)
+    if ((request[0] == 'D') && (received >= 2) && (request[1] == 't')) {
+        // the test interface (app/cli.c): two length bytes, then the command line
+        uint32_t length = (received < 4) ? 4 : (4 + (((uint32_t)request[2] << 8) | request[3]));
+
+        return (length > CABLE_LINK_BUFFER_SIZE) ? 4 : length;
     }
     if ((request[0] == 'D') && (received >= 2) && (request[1] == 'Z')) {
         return 8; // a packed read (debug.c)
@@ -295,6 +293,8 @@ static uint32_t request_u32(int at)
            request[at + 3];
 }
 
+uint32_t (*cable_link_cli)(volatile uint8_t *request, volatile uint8_t *reply, uint32_t reply_size) = NULL;
+
 uint8_t *cable_link_sector_buffer(void)
 {
     return (write_sector == SECTOR_NONE) ? sector_buffer : NULL;
@@ -302,6 +302,67 @@ uint8_t *cable_link_sector_buffer(void)
 
 // 'X': the CPS writes the codeplug a 4 KB sector at a time, in the window of the flash; with CPS_RAW_SECTOR in the
 // sector number of 'X' 1, a raw sector of the language slots and font files (its 'X' 2 addresses are raw too)
+// 'D' 'Z' addr(4) len(2): bytes of the data flash window (up to a sector), packed: a byte c < 0x80, then c + 1 bytes as
+// they are; c >= 0x80, then one byte repeated c - 0x80 + 3 times (the codeplug is mostly 0xFF and 0x00: the CPS reads
+// it ten times faster) -> 'D' 'Z' ok(1) length(2) packed; ok 0: it did not fit the reply (the CPS reads it unpacked)
+static uint32_t pack(const uint8_t *in, uint32_t n, volatile uint8_t *out, uint32_t room)
+{
+    uint32_t i = 0;
+    uint32_t o = 0;
+
+    while (i < n) {
+        uint32_t run = 1;
+
+        while (((i + run) < n) && (in[i + run] == in[i]) && (run < 130)) {
+            run++;
+        }
+        if (run >= 3) {
+            if ((o + 2) > room) {
+                return 0;
+            }
+            out[o++] = (uint8_t)(0x80 + (run - 3));
+            out[o++] = in[i];
+            i += run;
+            continue;
+        }
+
+        uint32_t start = i;
+        uint32_t length = 0;
+
+        while ((i < n) && (length < 128) &&
+               !(((i + 2) < n) && (in[i] == in[i + 1]) && (in[i] == in[i + 2]))) { // literals until a run of 3
+            i++;
+            length++;
+        }
+        if ((o + 1 + length) > room) {
+            return 0;
+        }
+        out[o++] = (uint8_t)(length - 1);
+        for (uint32_t k = 0; k < length; k++) {
+            out[o++] = in[start + k];
+        }
+    }
+    return o;
+}
+
+// The sector buffer as the scratch: a CPS doesn't read packed while it writes a sector
+static uint32_t handle_packed_read(void)
+{
+    uint32_t address = request_u32(2);
+    uint32_t length = (request[6] << 8) | request[7];
+    uint32_t n = 0;
+
+    if ((length > 0) && (length <= FLASH_SECTOR_SIZE) && flash_read(address, sector_buffer, length)) {
+        n = pack(sector_buffer, length, &reply[5], CABLE_LINK_BUFFER_SIZE - 5);
+    }
+    reply[0] = 'D';
+    reply[1] = 'Z';
+    reply[2] = (n > 0) ? 1 : 0;
+    reply[3] = (uint8_t)(n >> 8);
+    reply[4] = (uint8_t)n;
+    return 5 + n;
+}
+
 static uint32_t handle_write(void)
 {
     bool ok = false;
@@ -577,8 +638,13 @@ void cable_link_handle_pending(bool from_monitor)
                 reply_length = 2;
             } else if (request[1] == 'K') {
                 reply_length = handle_sector_crc();
+            } else if (request[1] == 'Z') {
+                reply_length = handle_packed_read();
+            } else if ((request[1] == 't') && cable_link_cli) {
+                reply_length = cable_link_cli(request, reply, CABLE_LINK_BUFFER_SIZE); // the command line (app/cli.c)
             } else {
-                reply_length = debug_handle_command(request, reply, CABLE_LINK_BUFFER_SIZE);
+                reply[0] = '-';
+                reply_length = 1;
             }
             break;
         default:

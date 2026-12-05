@@ -8,7 +8,7 @@ permission (see "Licences").
 
 - Rewritten on FreeRTOS. The features come from RA4FHE's (Alexey's) OpenDM32 (the DM-32 port of OpenGD77, on
   uC/OS-III);
-- A new user interface (native 240×320, English / Chinese / Spanish);
+- A new user interface: true colour cards at the native 240×320, six themes; English / Chinese / Spanish / Turkish;
 - DMR uses our own AMBE+2 compatible vocoder (the `vocoder/` submodule), P25 our own IMBE vocoder and air interface
   (the `p25/` submodule): **no stock firmware code at all**.
 
@@ -18,12 +18,12 @@ radio, GPS, APRS beacons, amateur satellite passes, DMR hotspot (MMDVM), VOX, us
 [user manual](docs/manual.en.md).
 
 <p align="center">
-  <img src="docs/manual/zh/channel.png" width="240" alt="DMR receive (Chinese UI)">
+  <img src="docs/manual/en/channel-idle.png" width="240" alt="Channel">
   <img src="docs/manual/en/vfo-idle.png" width="240" alt="VFO">
   <img src="docs/manual/en/main-menu.png" width="240" alt="Main menu">
 </p>
 <p align="center">
-  <img src="docs/manual/en/last-heard.png" width="240" alt="Last heard">
+  <img src="docs/manual/en/dual-watch.png" width="240" alt="Dual watch">
   <img src="docs/manual/en/gps.png" width="240" alt="GPS">
   <img src="docs/manual/en/fm-radio.png" width="240" alt="FM broadcast radio">
 </p>

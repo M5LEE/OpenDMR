@@ -45,26 +45,108 @@
 #define WIDGET_BOTTOM_BAR_TOP    282 // 2 px line, then the bar down to 319
 #define WIDGET_MARGIN            12  // left and right
 
-// ---- Status bar ----
+// ---- Cards (card.c): the true colour style (docs/ui-design.md) ----
+// The case's bezel may hide up to WIDGET_SAFE px on the left and right: nothing that must be seen nearer the edges
+#define WIDGET_SAFE        10
+#define CARD_RADIUS        10
+#define CARD_RADIUS_SLIM   8 // a slim card's (a frequency on one line)
+#define CARD_EDGE          8 // the colour edge on a card's left (receive, transmit, the selected path)
+#define WIDGET_CHIP_HEIGHT 24
+
+// A card over rows [y0, y1) between the safe margins; edge: its colour edge (native colour), or none
+void card_draw(int32_t y0, int32_t y1, int32_t radius, bool has_edge, uint16_t edge);
+// The same at any x and width (a bubble, a box on a page)
+void card_box_draw(int32_t x, int32_t y, int32_t w, int32_t h, int32_t radius, bool has_edge, uint16_t edge);
+// A level 0 - 100 as a bar: the empty part faint, the rest in colour (list values "N%", timers, progress)
+void level_bar_draw(int32_t x, int32_t y, int32_t w, int32_t h, int level, theme_colour_t colour);
+void level_bar_draw_vertical(int32_t x, int32_t y, int32_t w, int32_t h, int level, theme_colour_t colour); // up
+// A faint 1 px line (between list rows, sections of a page)
+void separator_draw(int32_t x, int32_t y, int32_t w);
+// A solid tag: white icon and text on a box of fill (the transmit path, a satellite in its pass); returns the x after
+int32_t tag_draw(int32_t x, int32_t y, int32_t h, icons_id_t icon, const char *text, const font_t *font,
+                 theme_colour_t fill);
+int32_t tag_width(icons_id_t icon, const char *text, const font_t *font); // its width (a place kept for it)
+// A page's first line (under the status bar): a name bold on the left, a value on the right (VFO A / the step, the
+// channel / the caller's ID, what is transmitted / its frequency)
+#define HEADER_LINE_Y 38
+void header_line_draw(int32_t y, const char *left, const char *right);
+#define CARD_FRAME    2  // a framed card's frame
+#define CARD_LIT_TINT 14 // of 256: a lit card's face toward its colour (card_draw_framed()): faint, the text over it
+void card_draw_framed(int32_t y0, int32_t y1, int32_t radius, uint16_t colour, int32_t tint, bool edge);
+// The same at any x and width (the notice bubble)
+void card_box_framed_draw(int32_t x, int32_t y, int32_t w, int32_t h, int32_t radius, uint16_t colour, int32_t tint,
+                          bool edge);
+#define CARD_FADE 160 // of 256: a faded card toward the background
+void card_draw_faded(int32_t y0, int32_t y1, int32_t radius, bool has_edge, uint16_t edge);
+#define CARD_EDGE_DIM 160 // of 256: the edge of a card not selected toward the card's face
+// An edge colour dimmed: the card of the two that the keys don't change (the VFO's receive or transmit frequency)
+uint16_t card_edge_dimmed(uint16_t edge);
+// A chip (a rounded label on a tint of colour) at x, y; strong: the text (and icon) in colour, else in the label
+// colour. Returns the x after it and its gap. icon: ICONS_COUNT for none
+int32_t chip_draw(int32_t x, int32_t y, const char *text, const font_t *font, theme_colour_t colour, bool strong);
+int32_t chip_draw_icon(int32_t x, int32_t y, icons_id_t icon, const char *text, const font_t *font,
+                       theme_colour_t colour, bool strong);
+int32_t chip_width(icons_id_t icon, const char *text, const font_t *font); // without the gap after it
+// A mode's name (codeplug_mode_name()) on a box of the accent colour, small corners as the chips', as wide for every
+// mode (what follows it doesn't move when it changes): the bottom bar, the dual watch. Returns the x after it
+int32_t mode_box_draw(int32_t x, int32_t y, int32_t h, const char *mode, const font_t *font);
+int32_t mode_box_width(const font_t *font);
+// A switch, on (the receive colour, the knob right) or off (dim, the knob left), right aligned at right from y; returns
+// its left x
+#define SWITCH_WIDTH  34
+#define SWITCH_HEIGHT 18
+int32_t switch_draw(int32_t right, int32_t y, bool on);
+// A bool's value as a switch: 1 On, 0 Off (text(TEXT_ON / TEXT_OFF)), -1 another one (N/A ...: shown as text)
+int switch_value(const char *value);
+// A band of the screen's full width in colour: a lighter top (the status bar) or a darker bottom (the bottom bars)
+void band_draw(int32_t y, int32_t h, uint16_t colour, bool lighter_top);
+// An icon white on a rounded tile of its own colour (the menus, the titles); returns the x after it
+int32_t tile_draw(int32_t x, int32_t y, int32_t w, int32_t h, int32_t radius, icons_id_t icon);
+
+// ---- Bars (bars.c): at the top of a screen the status bar or a title, at the bottom the mode's bar or the soft
+// keys. The screens say what is on them, bars.c where and how ----
 typedef enum {
-    STATUS_BAR_IDLE = 0,
-    STATUS_BAR_RECEIVING,   // green line and signal
-    STATUS_BAR_TRANSMITTING // red bar
-} status_bar_state_t;
+    BARS_IDLE = 0,
+    BARS_RECEIVING,   // green line and signal
+    BARS_TRANSMITTING, // red bar
+    BARS_WARNING       // the warning colour: a transmission refused, timed out
+} bars_state_t;
 
 typedef struct {
-    status_bar_state_t state;
-    int8_t signal_bars; // 0 to ICONS_SIGNAL_BARS (not shown when transmitting)
+    bars_state_t state;
     const char *item1;  // e.g. "TS1", "DMO"; NULL: none
     const char *item2;  // e.g. "CC1"
     bool item1_bold;
     bool scanning;
-} status_bar_data_t;
+    bool has_icon;   // an icon after the items (the FM radio's stereo)
+    icons_id_t icon;
+} bars_status_t;
 
 // On the right, from the services: the battery, and the time (the battery percentage when there is no clock)
-void status_bar_draw(const status_bar_data_t *data);
+void bars_draw_status(const bars_status_t *data);
 // The keypad locked (lock_screen.c): a padlock on every status bar, amber (left of the GPS pin) while it is
-void status_bar_set_locked(bool locked);
+void bars_set_locked(bool locked);
+// A title bar instead of the status bar: the title (after the icon of the menu item that opened the screen,
+// ui_title_icon()), the position on the right, e.g. "4/9" (NULL: none)
+void bars_draw_title(const char *title, const char *position);
+
+// The mode's bar (the home screens' bottom): the mode on a box of the accent colour (one width for all), then items
+typedef struct {
+    const char *mode;  // "DMR", "FM"
+    const char *item1; // e.g. "5W"
+    const char *item2; // e.g. "12.5K"
+    const char *right; // right aligned, e.g. "DMO"; NULL: none
+    bool item2_fixed;  // item2 where the widest power label ends, whatever item1 is (it doesn't move with it)
+} bars_mode_t;
+
+void bars_draw_mode(const bars_mode_t *data);
+// The power levels of the MD-UV380 platform (settings.tx_power_level 0 - 9, 9: user power "+W-")
+const char *bars_power_label(int level);
+
+// The soft keys' bar instead: what the left (Menu / OK) and right (Home / Back) keys do here
+void bars_draw_keys(const char *left, const char *right); // NULL: nothing for that key
+// Or a message across it, centred, in colour (the CPS: keep the cable in)
+void bars_draw_message(const char *message, theme_colour_t colour);
 
 // ---- Channel panel: zone, channel name, frequency, and a line with an icon (talk group, tone) ----
 #define CHANNEL_PANEL_RECENT 2 // the last heard callers shown under the line
@@ -73,8 +155,8 @@ typedef struct {
     const char *zone; // e.g. "All Channels  12"
     const char *name;
     uint8_t removed; // CHANNEL_PANEL_x rows left out (an option hides them): their room goes to the name
-    const char *frequency;    // receive, e.g. "438.5000" ("MHz" and the RX label drawn after)
-    const char *tx_frequency; // transmit, e.g. "433.5000", or "--" (receive only); NULL: no line
+    const char *frequency;    // receive, e.g. "438.50000" ("MHz" and the RX label drawn after)
+    const char *tx_frequency; // transmit, e.g. "433.50000", or "--" (receive only); NULL: no line
     icons_id_t line_icon;  // ICONS_COUNT: none (no line either, unless line_right)
     const char *line_text;
     const char *line_detail; // after line_text, in the label colour; NULL: none
@@ -87,8 +169,8 @@ typedef struct {
     uint8_t recent_count;                            // rows drawn, 0 .. CHANNEL_PANEL_RECENT
 } channel_panel_data_t;
 
-// Rows of the channel panel that can be left out (removed); a row only empty this time (no tone, no callers) keeps
-// its room
+// Rows of the channel panel that can be left out (removed); a row only empty this time (no tone) keeps its room. No
+// last heard callers: their room to the receive frequency (a large card), or to the name with the frequencies hidden
 #define CHANNEL_PANEL_ZONE        0x01
 #define CHANNEL_PANEL_FREQUENCIES 0x02 // RX and TX
 #define CHANNEL_PANEL_LINE        0x04 // the separator and the talk group / tone line
@@ -105,6 +187,9 @@ typedef struct {
 
 // Each row under the previous one from top; returns the height of rows[grow]
 int32_t layout_column(layout_row_t *rows, int count, int grow, int32_t top);
+// The row (and over rows more below it: marks under the text) in the strip drawn (framebuffer.h): its values are worked
+// out and drawn only then (the screen is drawn once per strip). A removed row: never
+bool layout_row_drawn(const layout_row_t *row, int32_t over);
 
 // Text in a room: the first of the fonts (largest first) it fits with on one line, else in two cut at a space; else
 // the first it fits with in two lines cut anywhere; else (lines 0) the last font, one line cut with "..."
@@ -123,30 +208,12 @@ void layout_text_draw(const layout_text_t *fit, int32_t x, int32_t y, int32_t wi
 void layout_text(const char *text, const font_t *const *fonts, int fonts_count, int32_t x, int32_t y, int32_t width,
                  int32_t height, theme_colour_t colour); // both
 
-// ---- Bottom bar: mode chip, then items ----
-typedef struct {
-    const char *mode;  // "DMR", "FM"
-    const char *item1; // e.g. "5W"
-    const char *item2; // e.g. "12.5K"
-    const char *right; // right aligned, e.g. "DMO"; NULL: none
-    bool item2_fixed;  // item2 where the widest power label ends, whatever item1 is (it doesn't move with it)
-} bottom_bar_data_t;
-
-void bottom_bar_draw(const bottom_bar_data_t *data);
-// The power levels of the MD-UV380 platform (settings.tx_power_level 0 - 9, 9: user power "+W-")
-const char *bottom_bar_power_label(int level);
-
-// ---- Soft keys: the bottom bar with what the left (Menu / OK) and right (Home / Back) keys do here ----
-void bottom_bar_draw_soft_keys(const char *left, const char *right); // NULL: nothing for that key
-
 // ---- S meter: S1 - S9, then +10 - +40 dB (the transmit panel, the lists... come with their screens) ----
 #define S_METER_HEIGHT         66
-#define S_METER_COMPACT_HEIGHT 24
-#define S_METER_THIN_HEIGHT    21 // a line: the reading (17 px), then thin segments (the dual watch's paths)
+#define S_METER_COMPACT_HEIGHT 28 // the reading, a bar and its scale under it
 
 typedef struct {
     bool compact;
-    bool thin;      // one line of small text: the reading, thin segments after it, no scale
     bool active;    // false: the area is cleared
     bool open;      // squelch open (audio): the reading in the receive colour
     int8_t s_units; // 0 to 9
@@ -156,10 +223,10 @@ typedef struct {
 // s_units / over_s9 from the receiver's shown signal in dBm (radio_signal_dbm()): S1 at -121 dBm, 6 dB a unit, S9 at
 // -73 dBm
 void s_meter_set_signal(s_meter_data_t *data, int dbm);
-// The status bar's signal bars for the S meter: one from S1, all from S8
-int8_t s_meter_bars(const s_meter_data_t *data);
-// rows y .. y + (thin ? S_METER_THIN_HEIGHT : compact ? S_METER_COMPACT_HEIGHT : S_METER_HEIGHT) - 1
+// rows y .. y + (compact ? S_METER_COMPACT_HEIGHT : S_METER_HEIGHT) - 1
 void s_meter_draw(int32_t y, const s_meter_data_t *data);
+// The bar alone, w x h at x, y, on what is under it (a card: the dual watch's paths)
+void s_meter_draw_bar(int32_t x, int32_t y, int32_t w, int32_t h, const s_meter_data_t *data);
 
 // ---- List: title bar, rows of an icon, a name and a value (menus, settings) ----
 #define LIST_VIEW_ROWS       7 // rows on the screen, the selected one in the middle (OpenGD77 menus)
@@ -180,12 +247,14 @@ typedef struct {
                      // text when it is the length); 0: no cursor
     bool small_value; // the value a size smaller (a list of long values: key combinations)
     bool swatch;     // a colour box on the right (after the value): a frame, filled by list_view_fill_swatch()
+    bool adjustable; // LEFT / RIGHT change the value: selected, it gets arrows on its sides (a value "N%": a bar
+                     // before it, whatever the list)
+    bool is_bool;    // the value is a bool variable's: shown as a switch while it is On or Off (not N/A ...)
+    bool changed;    // changed, not confirmed yet (OK / Cancel): in the accent colour
 } list_view_row_t;
 
-void list_view_draw_title(const char *title, const char *position); // position e.g. "4/9", NULL: none
 void list_view_draw_row(int32_t row, const list_view_row_t *data);  // row 0 (top) .. LIST_VIEW_ROWS - 1
-// The swatch of a row in any colour (native format): the theme colours aren't in the palette, so it is sent straight to
-// the LCD, after the frame was flushed (until those rows are flushed again)
+// The swatch of a row in any colour (native format), drawn after the row
 void list_view_fill_swatch(int32_t row, uint16_t colour);
 // Two-line row: name, sub under it, value right aligned on the middle; rows y .. y + LIST_VIEW_ROW2_HEIGHT - 1
 // (under the title: y = LIST_VIEW_TOP + (row * LIST_VIEW_ROW2_HEIGHT), row 0 .. LIST_VIEW_ROWS2 - 1)
@@ -219,5 +288,23 @@ void digit_entry_draw(const digit_entry_t *entry, int32_t x, int32_t y);
 int32_t digit_entry_draw_font(const digit_entry_t *entry, int32_t x, int32_t y, const font_t *font); // its end x
 // A frequency in 10 Hz as MHz with 5 decimals ("438.50000"), without the unit
 void digit_entry_format_frequency(uint32_t frequency, char *out, size_t size);
+
+// ---- Frequency text (freq_text.c): a frequency as the radios show it, the digits large, the last ones small ----
+typedef struct {
+    const font_t *large;
+    const font_t *small; // NULL: all large
+    uint8_t small_count; // the last characters in small
+} freq_style_t;
+
+extern const freq_style_t FREQ_STYLE_VFO;     // "433.50000": "433.500" large, "00" small
+extern const freq_style_t FREQ_STYLE_CHANNEL; // "462.66250": "462.662" (30 px), "50" small (the channel screen)
+extern const freq_style_t FREQ_STYLE_DUAL_WATCH; // all 17 px: RX and TX on one line of a path's card
+// The width of text's first at characters (where the character at starts)
+int32_t freq_text_width(const freq_style_t *style, const char *text, size_t at);
+// From x, y the large font's line top (the small on its baseline); returns the x after it
+int32_t freq_text_draw(int32_t x, int32_t y, const char *text, const freq_style_t *style, theme_colour_t colour);
+// A frequency being typed in that style (digit_entry_draw_font()'s): the digits entered, unlit zeros, the next one
+// underlined under the baseline; its end x
+int32_t digit_entry_draw_freq(const digit_entry_t *entry, int32_t x, int32_t y, const freq_style_t *style);
 
 #endif /* DM32_WIDGETS_H */

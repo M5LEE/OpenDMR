@@ -301,10 +301,16 @@ class Updater:
             ok = True
             for address, value in ((0x14010000, 0x5ada7200), (0x14010010, 0), (0x14010008, 0xC0000000),
                                    (0x14010000, 0)):  # WDG_LOCK open, WDG_EN off, the 60 s timeout, locked
-                self.p.write(b'DV' + struct.pack('>IBI', address, 4, value))
-                if self.wait_for(b'DV', 0.3) is None:
-                    ok = False
-                    break
+                # the command line (docs/cli.md); a firmware before it: the old debug write 'D' 'V'
+                line = b'mem set 0x%x 4 0x%x' % (address, value)
+                time.sleep(0.05)
+                self.p.reset_input_buffer()  # the last reply's rest
+                self.p.write(b'Dt' + struct.pack('>H', len(line)) + line)
+                if self.wait_for(b'Dt', 0.3) is None:
+                    self.p.write(b'DV' + struct.pack('>IBI', address, 4, value))
+                    if self.wait_for(b'DV', 0.3) is None:
+                        ok = False
+                        break
             if ok:
                 return
         raise RuntimeError('the radio did not come back: the watchdog may reset it again and again (power it off)')

@@ -66,15 +66,22 @@
 #define PREDICT_MS     10   // a prediction step each, while predicting
 #define PREDICT_BUDGET 100  // positions a step
 #define REFRESH_MS     1000 // then: the countdowns, the passes that end
-#define MESSAGE_Y      120
-#define PROGRESS_Y     160
+#define PROGRESS_X     (WIDGET_SAFE + 6) // under the text of list_view_draw_text()
+#define PROGRESS_Y     88
 #define PROGRESS_H     10
 #define POLAR_CX       66
 #define POLAR_CY       140
 #define POLAR_R        54
 #define TRACK_STEP_S   20
 #define LOOK_X         132
-#define FREQ_Y         210
+#define IN_PASS_Y      62  // the "in pass" tag, over the azimuth
+#define IN_PASS_H      22
+#define FREQ_CARD_Y    200 // RX and TX on slim cards, as the channel screen's
+#define FREQ_CARD_H    24
+#define FREQ_CARD_GAP  4
+#define FREQ_IN_X      (WIDGET_SAFE + CARD_EDGE + 8) // the text in a card, after its colour edge
+#define FREQ_LABEL_W   26                            // the frequency after "RX" / "TX"
+#define CHIPS_Y        256 // the tone, the squelch
 #define ENTRIES_MAX    (SATELLITE_MAX * SATELLITE_PASSES)
 #define RETUNE_10HZ    50   // the receive frequency set again when this much off (500 Hz)
 #define SQL_DEFAULT    10   // the main firmware's satellite channel
@@ -384,35 +391,31 @@ static bool handle(const ui_event_t *ev)
 
 static void draw_status(const char *item1, const char *item2, bool in_pass)
 {
-    status_bar_data_t bar = {0};
+    bars_status_t bar = {0};
 
-    bar.state = (in_pass ? STATUS_BAR_RECEIVING : STATUS_BAR_IDLE);
+    bar.state = (in_pass ? BARS_RECEIVING : BARS_IDLE);
     bar.item1 = item1;
     bar.item1_bold = true;
     bar.item2 = item2;
-    status_bar_draw(&bar);
+    bars_draw_status(&bar);
 }
 
+// What is missing (the clock, the location, the keps) as the other results: under a title
 static void draw_message(const char *line1, const char *line2)
 {
-    draw_status(text(TEXT_SATELLITE), NULL, false);
-    draw_text(FB_WIDTH / 2, MESSAGE_Y, line1, &font_roboto22, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
-    if (line2) {
-        draw_text(FB_WIDTH / 2, MESSAGE_Y + 32, line2, &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_LABEL);
-    }
-    bottom_bar_draw_soft_keys(NULL, text(TEXT_UI_BACK));
+    bars_draw_title(text(TEXT_SATELLITE), NULL);
+    list_view_draw_text(line1, line2, THEME_COLOUR_TEXT);
+    bars_draw_keys(NULL, text(TEXT_UI_BACK));
 }
 
+// Predicting: the satellites done so far as a bar under the text
 static void draw_predicting(void)
 {
-    const int32_t w = FB_WIDTH - (2 * WIDGET_MARGIN);
-
-    draw_status(text(TEXT_SATELLITE), NULL, false);
-    draw_text(FB_WIDTH / 2, MESSAGE_Y, text(TEXT_PREDICTING), &font_roboto22, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
-    draw_fill_rect(WIDGET_MARGIN, PROGRESS_Y, w, PROGRESS_H, THEME_COLOUR_LINE);
-    draw_fill_rect(WIDGET_MARGIN, PROGRESS_Y, (w * predicted_shown) / MAX(satellite_count(), 1), PROGRESS_H,
-                   THEME_COLOUR_ACCENT);
-    bottom_bar_draw_soft_keys(NULL, text(TEXT_UI_BACK));
+    bars_draw_title(text(TEXT_SATELLITE), NULL);
+    list_view_draw_text(text(TEXT_PREDICTING), NULL, THEME_COLOUR_TEXT);
+    level_bar_draw(PROGRESS_X, PROGRESS_Y, FB_WIDTH - (2 * PROGRESS_X), PROGRESS_H,
+                   (100 * predicted_shown) / MAX(satellite_count(), 1), THEME_COLOUR_ACCENT);
+    bars_draw_keys(NULL, text(TEXT_UI_BACK));
 }
 
 static void draw_list(void)
@@ -423,7 +426,7 @@ static void draw_list(void)
 
     build_entries();
     snprintf(position, sizeof(position), "%d/%d", (entry_count > 0) ? (selected + 1) : 0, entry_count);
-    draw_status(text(TEXT_SATELLITE), position, false);
+    bars_draw_title(text(TEXT_SATELLITE), position);
 
     if (entry_count == 0) {
         list_view_draw_text(text(TEXT_LIST_EMPTY), NULL, THEME_COLOUR_TEXT_LABEL);
@@ -452,7 +455,7 @@ static void draw_list(void)
         data.sub = sub;
         list_view_draw_row2(LIST_VIEW_TOP + (row * LIST_VIEW_ROW2_HEIGHT), &data);
     }
-    bottom_bar_draw_soft_keys((entry_count > 0) ? text(TEXT_UI_SELECT) : NULL, text(TEXT_UI_BACK));
+    bars_draw_keys((entry_count > 0) ? text(TEXT_UI_SELECT) : NULL, text(TEXT_UI_BACK));
 }
 
 // The track's points on the polar plot, worked out once for a pass: each draw (every second, and at each signal
@@ -515,42 +518,87 @@ static void draw_look_value(int32_t y, text_id_t label, const char *value)
     draw_text(LOOK_X + 40, y, value, &font_roboto22, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
 }
 
+// The time and the satellite's look of the frame: worked out once a frame (SGP4, a few ms), not for each strip of it
+// (ui.c), so the strips also agree
+static uint32_t pass_frame_look(satellite_look_t *out)
+{
+    static uint32_t frame = 0;
+    static bool done = false;
+    static uint32_t now;
+    static satellite_look_t look;
+
+    if (!done || (frame != ui_frame())) {
+        now = datetime_now();
+        satellite_look(sat, now, &look);
+        frame = ui_frame();
+        done = true;
+    }
+    *out = look;
+    return now;
+}
+
+// A slim card as the channel screen's: its colour edge (green RX, red TX), the label, the frequency corrected for the
+// Doppler shift (to 100 Hz), the shift on the right; "--": none of this kind
+static void draw_freq_card(int32_t y, bool tx, uint32_t hz, uint32_t base)
+{
+    const freq_style_t *style = &FREQ_STYLE_DUAL_WATCH;
+    theme_colour_t colour = (tx ? THEME_COLOUR_TX : THEME_COLOUR_RX);
+    // the digits' ink centred (Saira's digits: 0.6 of its ascent high): the baseline under the middle by half of it
+    int32_t baseline = y + (FREQ_CARD_H / 2) + ((style->large->ascent * 3) / 10);
+    char buffer[16];
+
+    card_draw(y, y + FREQ_CARD_H, CARD_RADIUS_SLIM, true, theme_colour(colour));
+    draw_text(FREQ_IN_X, baseline - font_roboto12_bold.ascent, text(tx ? TEXT_UI_TX : TEXT_UI_RX), &font_roboto12_bold,
+              FONT_ALIGN_LEFT, colour);
+    if (hz == 0) {
+        draw_text(FREQ_IN_X + FREQ_LABEL_W, baseline - font_roboto17.ascent, "--", &font_roboto17, FONT_ALIGN_LEFT,
+                  THEME_COLOUR_TEXT_LABEL);
+        return;
+    }
+    int32_t shift = (int32_t)hz - (int32_t)base;
+    int32_t magnitude = (shift < 0) ? -shift : shift;
+
+    snprintf(buffer, sizeof(buffer), "%lu.%04lu", (unsigned long)(hz / 1000000), (unsigned long)((hz % 1000000) / 100));
+    (void)freq_text_draw(FREQ_IN_X + FREQ_LABEL_W, baseline - style->large->ascent, buffer, style,
+                         (tx ? THEME_COLOUR_TEXT_LABEL : THEME_COLOUR_TEXT));
+    snprintf(buffer, sizeof(buffer), "%c%d.%dk", ((shift < 0) ? '-' : '+'), (int)(magnitude / 1000),
+             (int)((magnitude % 1000) / 100));
+    draw_text(FB_WIDTH - WIDGET_SAFE - 8, baseline - font_roboto17.ascent, buffer, &font_roboto17, FONT_ALIGN_RIGHT,
+              THEME_COLOUR_TEXT_DIM);
+}
+
 static void draw_pass(void)
 {
     // As the main firmware: "Voice", "APRS", "CW Rx"
     const char *kind_name = (freq_kind == SATELLITE_FREQ_VOICE)  ? text(TEXT_VOICE_PROMPT_LEVEL_1)
                             : (freq_kind == SATELLITE_FREQ_APRS) ? text(TEXT_APRS)
                                                                  : text(TEXT_CW_RX);
-    uint32_t now = datetime_now();
+    satellite_look_t look;
+    uint32_t now = pass_frame_look(&look);
     int p = shown_pass();
     const satellite_pass_t *pass = (p >= 0) ? satellite_pass(sat, p) : NULL;
     bool in_pass = pass && (now >= pass->aos) && (now <= pass->los);
-    satellite_look_t look;
     char buffer[40];
     char d[16];
-    int32_t x;
+    int32_t cx = WIDGET_SAFE;
 
-    satellite_look(sat, now, &look);
     draw_status("SAT", kind_name, in_pass);
 
-    // The name, in pass or the time to it
-    x = font_draw_text(WIDGET_MARGIN, 40, satellite_name(sat), &font_roboto22, FONT_ALIGN_LEFT,
-                       theme_colour(THEME_COLOUR_TEXT)) +
-        8;
+    // The header line: the name, the time left in the pass or the time to it; in the pass a tag over the azimuth
     if (pass) {
         if (in_pass) {
-            draw_chip(x, 42, 22, text(TEXT_UI_IN_PASS), &font_roboto17, THEME_COLOUR_BACKGROUND, THEME_COLOUR_RX);
             format_duration(d, sizeof(d), (int32_t)(pass->los - now));
             snprintf(buffer, sizeof(buffer), "%s %s", text(TEXT_UI_TIME_LEFT), d);
+            (void)tag_draw(LOOK_X, IN_PASS_Y, IN_PASS_H, ICONS_COUNT, text(TEXT_UI_IN_PASS), &font_roboto17,
+                           THEME_COLOUR_RX);
         } else {
             format_duration(d, sizeof(d), (int32_t)(pass->aos - now));
             snprintf(buffer, sizeof(buffer), "%s %s", text(TEXT_UI_TIME_TO), d);
         }
-        draw_text(FB_WIDTH - WIDGET_MARGIN, 44, buffer, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_SECOND);
     } else {
         snprintf(buffer, sizeof(buffer), "%s: %s", text(TEXT_PASS), text(TEXT_NONE));
-        draw_text(FB_WIDTH - WIDGET_MARGIN, 44, buffer, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
     }
+    header_line_draw(HEADER_LINE_Y, satellite_name(sat), buffer);
 
     // Polar plot: the track, the satellite now
     gps_screen_draw_sky(POLAR_CX, POLAR_CY, POLAR_R, false);
@@ -575,51 +623,25 @@ static void draw_pass(void)
         draw_look_value(148, TEXT_MAXIMUM, buffer);
     }
 
-    draw_hline(WIDGET_MARGIN, FREQ_Y - 6, FB_WIDTH - (2 * WIDGET_MARGIN), THEME_COLOUR_LINE);
-
-    // The frequencies corrected for the Doppler shift, the shift after them
+    // The frequencies corrected for the Doppler shift on their cards
     const satellite_freq_t *nominal = satellite_freq(sat, freq_kind);
-    const struct {
-        text_id_t label;
-        uint32_t hz;
-        uint32_t base;
-    } lines[2] = {
-        {TEXT_UI_RX, look.rx_hz[freq_kind], nominal->rx_hz},
-        {TEXT_UI_TX, look.tx_hz[freq_kind], nominal->tx_hz},
-    };
 
-    for (int i = 0; i < 2; i++) {
-        int32_t y = FREQ_Y + (i * 24);
+    draw_freq_card(FREQ_CARD_Y, false, look.rx_hz[freq_kind], nominal->rx_hz);
+    draw_freq_card(FREQ_CARD_Y + FREQ_CARD_H + FREQ_CARD_GAP, true, look.tx_hz[freq_kind], nominal->tx_hz);
 
-        draw_text(WIDGET_MARGIN, y + 2, text(lines[i].label), &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-        if (lines[i].hz != 0) {
-            int32_t shift = (int32_t)lines[i].hz - (int32_t)lines[i].base;
-            int32_t magnitude = (shift < 0) ? -shift : shift;
-
-            snprintf(buffer, sizeof(buffer), "%lu.%04lu", (unsigned long)(lines[i].hz / 1000000),
-                     (unsigned long)((lines[i].hz % 1000000) / 100));
-            draw_text(WIDGET_MARGIN + 36, y, buffer, &font_roboto22, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
-            snprintf(buffer, sizeof(buffer), "%c%d.%dk", ((shift < 0) ? '-' : '+'), (int)(magnitude / 1000),
-                     (int)((magnitude % 1000) / 100));
-            draw_text(FB_WIDTH - WIDGET_MARGIN, y + 2, buffer, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
-        } else {
-            draw_text(WIDGET_MARGIN + 36, y, "--", &font_roboto22, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-        }
-    }
-
+    // The chips: the satellite's tone, the squelch a moment after a change (the knob, LEFT / RIGHT)
     if ((nominal->tx_ctcss != 0) && (nominal->tx_ctcss != 0xFFFF) && ((nominal->tx_ctcss & 0x8000) == 0)) {
-        snprintf(buffer, sizeof(buffer), "%s %d.%d Hz", text(TEXT_UI_TONE), nominal->tx_ctcss / 10,
-                 nominal->tx_ctcss % 10);
-        draw_text(WIDGET_MARGIN, FREQ_Y + 50, buffer, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
+        snprintf(buffer, sizeof(buffer), "%d.%d Hz", nominal->tx_ctcss / 10, nominal->tx_ctcss % 10);
+        cx = chip_draw_icon(cx, CHIPS_Y, ICONS_TONE, buffer, &font_roboto17, THEME_COLOUR_ACCENT, true);
     }
-
     if ((int32_t)(sql_shown_until - systime_get_ms()) > 0) {
-        snprintf(buffer, sizeof(buffer), "%s %d%%", text(TEXT_SQUELCH), (sql - SQL_MIN) * 5);
-        draw_text(FB_WIDTH - WIDGET_MARGIN, FREQ_Y + 50, buffer, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_ACCENT);
+        snprintf(buffer, sizeof(buffer), "%d%%", (sql - SQL_MIN) * 5);
+        (void)chip_draw_icon(cx, CHIPS_Y, ICONS_SQUELCH, buffer, &font_roboto17, THEME_COLOUR_ACCENT, true);
     }
-    bottom_bar_draw_soft_keys(kind_name, text(TEXT_UI_BACK));
+    bars_draw_keys(kind_name, text(TEXT_UI_BACK));
 }
 
+// The passes of the satellite, one at a time: its name as the title, the pass's start, maximum and duration as rows
 static void draw_passes(void)
 {
     int p = shown_pass();
@@ -627,29 +649,29 @@ static void draw_passes(void)
     char position[16];
 
     snprintf(position, sizeof(position), "%d/%d", p + 1, satellite_pass_count(sat));
-    draw_status(satellite_name(sat), position, false);
-    draw_text(FB_WIDTH / 2, 50, satellite_name(sat), &font_roboto32_bold, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
+    bars_draw_title(satellite_name(sat), position);
 
     if (p >= 0) {
         const satellite_pass_t *pass = satellite_pass(sat, p);
         datetime_fields_t t;
+        list_view_row_t row = {.icon = ICONS_COUNT, .value = buffer};
 
         datetime_to_fields(pass->aos + local_offset(), &t);
         snprintf(buffer, sizeof(buffer), "%02u-%02u  %02u:%02u", t.month, t.day, t.hour, t.minute);
-        draw_text(WIDGET_MARGIN, 110, text(TEXT_UI_START), &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-        draw_text(WIDGET_MARGIN + 60, 106, buffer, &font_roboto22, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+        row.name = text(TEXT_UI_START);
+        list_view_draw_row(0, &row);
 
         snprintf(buffer, sizeof(buffer), "%d°", satellite_max_elevation(sat, p));
-        draw_text(WIDGET_MARGIN, 144, text(TEXT_MAXIMUM), &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-        draw_text(WIDGET_MARGIN + 60, 140, buffer, &font_roboto22, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+        row.name = text(TEXT_MAXIMUM);
+        list_view_draw_row(1, &row);
 
         snprintf(buffer, sizeof(buffer), "%d %s", (int)((pass->los - pass->aos + 30) / 60), text(TEXT_MINUTES));
-        draw_text(WIDGET_MARGIN, 178, text(TEXT_UI_DURATION), &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-        draw_text(WIDGET_MARGIN + 60, 174, buffer, &font_roboto22, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+        row.name = text(TEXT_UI_DURATION);
+        list_view_draw_row(2, &row);
     } else {
-        draw_text(FB_WIDTH / 2, 140, text(TEXT_LIST_EMPTY), &font_roboto22, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_LABEL);
+        list_view_draw_text(text(TEXT_LIST_EMPTY), NULL, THEME_COLOUR_TEXT_LABEL);
     }
-    bottom_bar_draw_soft_keys(NULL, text(TEXT_UI_BACK));
+    bars_draw_keys(NULL, text(TEXT_UI_BACK));
 }
 
 static void draw(void)

@@ -31,41 +31,68 @@
 #include "fonts.h"
 #include "text.h"
 
-// Layout of docs/ui-design.md 5.1, in LCD pixels. The zone line starts at y 44: the OpenGD77 header redraw clears and sends
-// the LCD rows above 40.
-#define ZONE_Y 44
-// The rows from ZONE_Y: zone, name, RX, TX, the separator and the talk group / tone line, the last heard callers (two
-// rows, no title: the history icon on each says what they are), to the S meter (250). Rows left out give their room
-// to the name (layout.c)
+// Layout of docs/ui-design.md 5.1 in the card style (card.c), in LCD pixels, between the safe margins (WIDGET_SAFE).
+// The rows from ZONE_Y: zone, the name on a card, RX and TX on slim cards with their colour edges, the chips (the
+// talk group or tone, the squelch), the last heard callers (two rows), to the S meter (250). The room in the middle
+// goes to the last heard callers; without any, to the frequencies (RX and TX on taller cards alike); with the
+// frequencies hidden, to the name. Rows left out give their room to the name (layout.c)
+#define ZONE_Y 38
 enum { ROW_ZONE, ROW_NAME, ROW_RX, ROW_TX, ROW_LINE, ROW_RECENT, ROWS };
-static const int16_t row_heights[ROWS] = {24, 44, 30, 32, 34, 44};
-#define LINE_TEXT_Y       10 // in the line's row: the text under the separator (the VFO screen's TONE_Y - LINE_Y)
-#define FREQ_CHIP_H       19
-#define FREQ_CHIP_PAD     4
+static const int16_t row_heights[ROWS] = {24, 48, 30, 30, 32, 44};
+#define CARD_GAP          4 // under each card
+#define FREQ_CARD_H       26
+#define IN_X              (WIDGET_SAFE + 10)            // text on a card without an edge
+#define FREQ_IN_X         (WIDGET_SAFE + CARD_EDGE + 8) // text on a card after its colour edge
+#define FREQ_TALL_EXTRA   22 // RX and TX taller by this each (no last heard callers): their rows 52, the cards 48
+#define FREQ_TALL_LABEL_X 26 // the frequency after "RX" / "TX", as on a slim card
 #define RECENT_ROW_HEIGHT 22
+#define RECENT_DOT_Q      12 // the dot before a caller: 3 px radius in quarter pixels
 
-// The RX (green) / TX (red) label, the frequency after it, "MHz" at its baseline; both labels as wide, the
-// frequencies one under the other
+// A slim card: its colour edge (green RX, red TX), the label, the frequency and "MHz" on one line
 static void draw_frequency(int32_t y, const char *frequency, bool tx)
 {
-    const font_t *font = &font_roboto22;
-    const char *label = text(tx ? TEXT_UI_TX : TEXT_UI_RX);
-    int32_t rx_w = font_text_width(&font_roboto17_bold, text(TEXT_UI_RX));
-    int32_t tx_w = font_text_width(&font_roboto17_bold, text(TEXT_UI_TX));
-    int32_t chip_w = ((rx_w > tx_w) ? rx_w : tx_w) + (2 * FREQ_CHIP_PAD);
-    int32_t cap = (font->ascent * 3) / 4;                                // the digits' height
-    int32_t chip_y = y + font->ascent - cap - ((FREQ_CHIP_H - cap) / 2); // the label centred on the digits
-    int32_t end;
+    const font_t *font = &font_roboto20;
+    theme_colour_t colour = (tx ? THEME_COLOUR_TX : THEME_COLOUR_RX);
+    int32_t text_y = y + ((FREQ_CARD_H - font->line_height) / 2);
 
-    draw_fill_rect(WIDGET_MARGIN, chip_y, chip_w, FREQ_CHIP_H, (tx ? THEME_COLOUR_TX : THEME_COLOUR_RX));
-    draw_text(WIDGET_MARGIN + (chip_w / 2), chip_y + ((FREQ_CHIP_H - font_roboto17_bold.line_height) / 2), label,
-              &font_roboto17_bold, FONT_ALIGN_CENTER, (tx ? THEME_COLOUR_WHITE : THEME_COLOUR_BACKGROUND));
-    end = font_draw_text(WIDGET_MARGIN + chip_w + 8, y, frequency, font, FONT_ALIGN_LEFT,
-                         theme_colour(THEME_COLOUR_TEXT));
-    if (frequency[0] != '-') {
-        draw_text(end + 6, y + font->ascent - font_roboto17.ascent, "MHz", &font_roboto17, FONT_ALIGN_LEFT,
-                  THEME_COLOUR_TEXT_LABEL);
+    if (!fb_strip_hits(y, y + FREQ_CARD_H)) {
+        return;
     }
+    card_draw(y, y + FREQ_CARD_H, CARD_RADIUS_SLIM, true, theme_colour(colour));
+    draw_text(FREQ_IN_X, y + ((FREQ_CARD_H - font_roboto12_bold.line_height) / 2), text(tx ? TEXT_UI_TX : TEXT_UI_RX),
+              &font_roboto12_bold, FONT_ALIGN_LEFT, colour);
+    draw_text(FREQ_IN_X + 26, text_y, frequency, font, FONT_ALIGN_LEFT,
+              (tx ? THEME_COLOUR_TEXT_LABEL : THEME_COLOUR_TEXT));
+    if (frequency[0] != '-') {
+        draw_text(FB_WIDTH - WIDGET_SAFE - 8, y + ((FREQ_CARD_H - font_roboto12.line_height) / 2), "MHz",
+                  &font_roboto12, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
+    }
+}
+
+// A taller card (no last heard callers), RX and TX the same: the label, the frequency in the channel's style
+// (freq_text.h: its last two digits small) and "MHz" on one line, centred on the card; "--" (receive only) as on a slim card
+static void draw_frequency_tall(int32_t y, int32_t h, const char *frequency, bool tx)
+{
+    const freq_style_t *style = &FREQ_STYLE_CHANNEL;
+    theme_colour_t colour = (tx ? THEME_COLOUR_TX : THEME_COLOUR_RX);
+    // the digits' ink centred (Saira's digits: 0.6 of its ascent high): the baseline under the middle by half of it
+    int32_t baseline = y + (h / 2) + ((style->large->ascent * 3) / 10);
+
+    if (!fb_strip_hits(y, y + h)) {
+        return;
+    }
+    card_draw(y, y + h, CARD_RADIUS, true, theme_colour(colour));
+    draw_text(FREQ_IN_X, baseline - font_roboto12_bold.ascent, text(tx ? TEXT_UI_TX : TEXT_UI_RX), &font_roboto12_bold,
+              FONT_ALIGN_LEFT, colour);
+    if (frequency[0] == '-') {
+        draw_text(FREQ_IN_X + FREQ_TALL_LABEL_X, baseline - font_roboto20.ascent, frequency, &font_roboto20,
+                  FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
+        return;
+    }
+    (void)freq_text_draw(FREQ_IN_X + FREQ_TALL_LABEL_X, baseline - style->large->ascent, frequency, style,
+                         (tx ? THEME_COLOUR_TEXT_LABEL : THEME_COLOUR_TEXT));
+    draw_text(FB_WIDTH - WIDGET_SAFE - 8, baseline - font_roboto12.ascent, "MHz", &font_roboto12, FONT_ALIGN_RIGHT,
+              THEME_COLOUR_TEXT_DIM);
 }
 
 void channel_panel_draw(const channel_panel_data_t *data)
@@ -82,96 +109,95 @@ void channel_panel_draw(const channel_panel_data_t *data)
         rows[i].height = row_heights[i];
         rows[i].removed = ((data->removed & removed_by[i]) != 0);
     }
+    // No last heard callers: their room to the frequencies, RX and TX on taller cards alike; the frequencies hidden
+    // too: all of it to the name
+    bool tall = false;
+
+    if (data->recent_count == 0) {
+        rows[ROW_RECENT].removed = true;
+        if (!rows[ROW_RX].removed && data->frequency && data->tx_frequency) {
+            tall = true;
+            rows[ROW_RX].height += FREQ_TALL_EXTRA;
+            rows[ROW_TX].height += FREQ_TALL_EXTRA;
+            rows[ROW_NAME].height -= 2 * FREQ_TALL_EXTRA;
+        }
+    }
     int32_t name_height = layout_column(rows, ROWS, ROW_NAME, ZONE_Y);
 
-    if (data->zone && !rows[ROW_ZONE].removed) {
+    if (data->zone && layout_row_drawn(&rows[ROW_ZONE], 0)) {
         draw_text(x, rows[ROW_ZONE].y, data->zone, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
     }
 
     if (data->name) {
-        layout_text(data->name, name_fonts, 2, x, rows[ROW_NAME].y, FB_WIDTH - (2 * WIDGET_MARGIN), name_height,
+        card_draw(rows[ROW_NAME].y, rows[ROW_NAME].y + name_height - CARD_GAP, CARD_RADIUS, false, 0);
+        layout_text(data->name, name_fonts, 2, IN_X, rows[ROW_NAME].y, FB_WIDTH - (2 * IN_X), name_height - CARD_GAP,
                     THEME_COLOUR_TEXT);
     }
 
-    if (data->frequency && !rows[ROW_RX].removed) {
-        draw_frequency(rows[ROW_RX].y, data->frequency, false);
-    }
-    if (data->tx_frequency && !rows[ROW_TX].removed) {
-        draw_frequency(rows[ROW_TX].y, data->tx_frequency, true);
-    }
-
-    const int32_t separator_y = rows[ROW_LINE].y;
-    const int32_t line_y = separator_y + LINE_TEXT_Y;
-
-    // an FM channel without a tone: its squelch only
-    if (!rows[ROW_LINE].removed && ((data->line_icon < ICONS_COUNT) || data->line_right)) {
-        const font_t *font = &font_roboto20;
-        int32_t lx = x;
-
-        draw_hline(x, separator_y, FB_WIDTH - (2 * WIDGET_MARGIN), THEME_COLOUR_LINE);
-
-        if (data->line_icon < ICONS_COUNT) {
-            lx += icons_draw(lx, line_y + ((font->line_height - ICONS_SIZE) / 2) + 2, data->line_icon,
-                             THEME_COLOUR_TEXT_LABEL) +
-                  8;
+    if (tall) {
+        draw_frequency_tall(rows[ROW_RX].y, rows[ROW_RX].height - CARD_GAP, data->frequency, false);
+        draw_frequency_tall(rows[ROW_TX].y, rows[ROW_TX].height - CARD_GAP, data->tx_frequency, true);
+    } else {
+        if (data->frequency && !rows[ROW_RX].removed) {
+            draw_frequency(rows[ROW_RX].y, data->frequency, false);
         }
+        if (data->tx_frequency && !rows[ROW_TX].removed) {
+            draw_frequency(rows[ROW_TX].y, data->tx_frequency, true);
+        }
+    }
+
+    // The chips: the talk group or tone (its icon, in the accent colour), its detail, then the squelch (or the monitor
+    // in the warning colour, #313) or the mode's code (P25: the NAC). An FM channel without a tone: its squelch only
+    if (!rows[ROW_LINE].removed && ((data->line_icon < ICONS_COUNT) || data->line_right)) {
+        const font_t *font = &font_roboto17;
+        int32_t cy = rows[ROW_LINE].y + ((rows[ROW_LINE].height - WIDGET_CHIP_HEIGHT) / 2);
+        int32_t cx = WIDGET_SAFE;
 
         if (data->line_text) {
-            lx = font_draw_text(lx, line_y, data->line_text, font, FONT_ALIGN_LEFT, theme_colour(THEME_COLOUR_TEXT)) +
-                 10;
+            cx = chip_draw_icon(cx, cy, data->line_icon, data->line_text, font, THEME_COLOUR_ACCENT, true);
         }
-
         if (data->line_detail) {
-            draw_text(lx, line_y + 2, data->line_detail, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-        }
-
-        bool monitor = data->line_right_squelch && data->line_right_monitor;
-        theme_colour_t right_colour = monitor ? THEME_COLOUR_WARNING : THEME_COLOUR_TEXT_LABEL;
-
-        if (data->line_right && data->line_right_squelch) {
-            int32_t text_x = FB_WIDTH - WIDGET_MARGIN - font_text_width(&font_roboto17, data->line_right);
-
-            icons_draw(text_x - 4 - (monitor ? ICONS_WIDTH : ICONS_SQUELCH_WIDTH),
-                       line_y + ((font->line_height - ICONS_SIZE) / 2) + 2, (monitor ? ICONS_SOUND : ICONS_SQUELCH),
-                       right_colour);
+            cx = chip_draw(cx, cy, data->line_detail, font, THEME_COLOUR_TEXT_DIM, false);
         }
         if (data->line_right) {
-            draw_text(FB_WIDTH - WIDGET_MARGIN, line_y + 2, data->line_right, &font_roboto17, FONT_ALIGN_RIGHT,
-                      right_colour);
+            bool monitor = data->line_right_squelch && data->line_right_monitor;
+
+            (void)chip_draw_icon(
+                cx, cy, data->line_right_squelch ? (monitor ? ICONS_SOUND : ICONS_SQUELCH) : ICONS_COUNT,
+                data->line_right, font, monitor ? THEME_COLOUR_WARNING : THEME_COLOUR_TEXT_DIM, monitor);
         }
     }
 
-    // The last heard callers: the line above is the channel's TX contact, not the caller's talk group, so each row
-    // carries its own TG (or "PC"); the timeslot is already on the status bar
+    // The last heard callers: the chips above are the channel's TX contact, not the caller's talk group, so each row
+    // carries its own TG (or "PC"); the newest one's dot in the receive colour. The timeslot is on the status bar.
     for (uint8_t row = 0; !rows[ROW_RECENT].removed && (row < data->recent_count) && (row < CHANNEL_PANEL_RECENT);
          row++) {
         const char *name = data->recent[row];
         const char *detail = data->recent_detail[row];
         const char *when = data->recent_when[row];
         int32_t y = rows[ROW_RECENT].y + (row * RECENT_ROW_HEIGHT);
-        int32_t lx = x;
+        int32_t lx = WIDGET_SAFE + 12;
         int32_t right_width;
         int32_t detail_width;
         int32_t name_width;
 
-        if (!name) {
+        if (!name || !fb_strip_hits(y - 2, y + RECENT_ROW_HEIGHT)) {
             continue;
         }
-        lx += icons_draw(lx, y + ((font_roboto17.line_height - ICONS_SIZE) / 2) + 1, ICONS_HISTORY,
-                         THEME_COLOUR_TEXT_LABEL) +
-              8;
-        right_width = when ? font_text_width(&font_roboto17, when) : 0;
+        draw_fill_circle(WIDGET_SAFE + 4, y + (font_roboto17.line_height / 2), RECENT_DOT_Q,
+                         (row == 0) ? THEME_COLOUR_RX : THEME_COLOUR_TEXT_DIM);
+        right_width = when ? font_text_width(&font_roboto14, when) : 0;
         detail_width = detail ? (font_text_width(&font_roboto14, detail) + 8) : 0;
-        name_width = (FB_WIDTH - WIDGET_MARGIN) - lx - detail_width - ((right_width > 0) ? (right_width + 8) : 0);
+        name_width = (FB_WIDTH - WIDGET_SAFE) - lx - detail_width - ((right_width > 0) ? (right_width + 8) : 0);
         if (name_width > 0) {
-            draw_text_fitted(lx, y, name, &font_roboto17, name_width, THEME_COLOUR_TEXT);
+            draw_text_fitted(lx, y, name, &font_roboto17, name_width,
+                             (row == 0) ? THEME_COLOUR_TEXT : THEME_COLOUR_TEXT_LABEL);
         }
         if (detail) {
-            draw_text(lx + name_width + 4, y + 3, detail, &font_roboto14, FONT_ALIGN_LEFT,
-                      THEME_COLOUR_TEXT_SECOND);
+            draw_text(lx + name_width + 4, y + 3, detail, &font_roboto14, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_DIM);
         }
         if (when) {
-            draw_text(FB_WIDTH - WIDGET_MARGIN, y, when, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
+            draw_text(FB_WIDTH - WIDGET_SAFE, y + 3, when, &font_roboto14, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
         }
     }
 }

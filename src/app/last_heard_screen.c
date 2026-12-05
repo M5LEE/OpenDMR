@@ -186,8 +186,8 @@ static void draw(void)
     char position[24];
 
     snprintf(position, sizeof(position), "%d/%d", (int)(selected + 1), count);
-    list_view_draw_title(text(TEXT_LAST_HEARD), ((count > 0) ? position : NULL));
-    bottom_bar_draw_soft_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
+    bars_draw_title(text(TEXT_LAST_HEARD), ((count > 0) ? position : NULL));
+    bars_draw_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
 
     if (count == 0) {
         list_view_row_t row = {.icon = ICONS_COUNT, .name = text(TEXT_LIST_EMPTY), .dimmed = true};

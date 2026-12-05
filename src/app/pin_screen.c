@@ -45,9 +45,15 @@
 #include "lock_screen.h"
 #include "pin_screen.h"
 
-#define LABEL_Y        44
-#define DIGITS_Y       80
-#define HINT_Y         130
+// Layout: the dots plain, as the other entries (number_entry.c): the label small above them, an accent underline under
+// them, the hint under it. No bar on top: the power-on PIN comes before anything else, the unlock one over the lock
+#define FIELD_Y        (HEADER_LINE_Y + 6)
+#define FIELD_H        68
+#define UNDERLINE_H    2
+#define DOTS_Y         (FIELD_Y + 43) // their centres: in the middle under the label
+#define DOT_R          7
+#define DOT_PITCH      28
+#define HINT_Y         (FIELD_Y + FIELD_H + 8)
 #define TRIES_MAX      5
 #define WAIT_MS        30000
 #define UNLOCK_IDLE_MS 15000
@@ -218,20 +224,21 @@ static bool handle(const ui_event_t *ev)
 
 static void draw(void)
 {
-    char dots[(2 * SECURITY_PIN_MAX) + 1];
     char buffer[40];
     text_id_t label = (pin.step == STEP_NEW) ? TEXT_UI_NEW_PIN
                                              : ((pin.step == STEP_CONFIRM) ? TEXT_UI_CONFIRM_PIN : TEXT_UI_ENTER_PIN);
     theme_colour_t colour = THEME_COLOUR_TEXT_LABEL;
     const char *hint = text(TEXT_UI_PIN_DIGITS);
+    int32_t x = (FB_WIDTH - ((SECURITY_PIN_MAX - 1) * DOT_PITCH)) / 2; // the first dot's centre
 
-    draw_text(WIDGET_MARGIN, LABEL_Y, text(label), &font_roboto17_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
-    for (uint8_t i = 0; i < pin.length; i++) {
-        dots[2 * i] = '*';
-        dots[(2 * i) + 1] = ' ';
+    draw_text(WIDGET_SAFE, FIELD_Y + 3, text(label), &font_roboto12_bold, FONT_ALIGN_LEFT, THEME_COLOUR_ACCENT);
+    // A dot for each digit: the ones typed filled, the rest of the longest PIN faint
+    for (int i = 0; i < SECURITY_PIN_MAX; i++) {
+        draw_fill_circle(x + (i * DOT_PITCH), DOTS_Y, 4 * DOT_R,
+                         (i < pin.length) ? THEME_COLOUR_TEXT : THEME_COLOUR_OFF);
     }
-    dots[(pin.length > 0) ? ((2 * pin.length) - 1) : 0] = '\0';
-    draw_text(WIDGET_MARGIN, DIGITS_Y, dots, &font_roboto32_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+    draw_fill_rect(WIDGET_SAFE, FIELD_Y + FIELD_H - UNDERLINE_H, FB_WIDTH - (2 * WIDGET_SAFE), UNDERLINE_H,
+                   THEME_COLOUR_ACCENT);
 
     if ((pin.step == STEP_ENTER) && waiting()) {
         snprintf(buffer, sizeof(buffer), text(TEXT_UI_PIN_WAIT),
@@ -242,8 +249,8 @@ static void draw(void)
         hint = text(pin.message);
         colour = THEME_COLOUR_WARNING;
     }
-    draw_text(WIDGET_MARGIN, HINT_Y, hint, &font_roboto17, FONT_ALIGN_LEFT, colour);
-    bottom_bar_draw_soft_keys(text(TEXT_UI_OK), (pin.mode == PIN_SCREEN_BOOT) ? NULL : text(TEXT_UI_BACK));
+    draw_text(WIDGET_SAFE, HINT_Y, hint, &font_roboto17, FONT_ALIGN_LEFT, colour);
+    bars_draw_keys(text(TEXT_UI_OK), (pin.mode == PIN_SCREEN_BOOT) ? NULL : text(TEXT_UI_BACK));
 }
 
 // The power-on PIN: the receiver off; else the channel of the screen under it (the lock: still receiving)

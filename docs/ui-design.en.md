@@ -72,8 +72,8 @@ Sizes are real screen pixels (240x320), and so are the screenshots.
 | `PANEL_TEXT` | Text on the band | #F4FAFF | #FFFFFF |
 | `PANEL_LABEL` | Labels on the band | #C2DEF2 | #D4E2F8 |
 
-These 16 colours are the whole palette: the frame buffer holds 4 bits a pixel, a palette index; anti-aliasing takes no
-colours of its own, it looks up a blend table by foreground, background and level. A theme is a palette
+The screen shows true colour (RGB565): a theme sets the colour of each of these uses, and anti-aliasing blends the real
+foreground and background colours. A theme is this set of colours
 (`graphics/theme.c`), one file a theme (`graphics/themes/`, listed in `themes.c` and compiled in). Users choose a whole
 theme in Display options, not single colours:
 
@@ -127,6 +127,19 @@ the signal bars change to the transmit icon, nothing else moves. List screens (m
 The main screens (channel, VFO, DMR receive, dual watch) all have the same compact S meter: one line, S value and
 segments.
 
+### 4.4 Cards, colour edges and notices
+
+- Cards only for the frequencies and the channel (name, frequency, who is called: the main content); no cards in the
+  menus, settings and elsewhere;
+- **The colour edge (a receive green / transmit red bar on a card's left) only on frequency cards**: the VFO, channel,
+  hotspot and satellite frequency cards, the channel details' frequency entry. The caller's card, the transmit
+  screen's card, the dual watch's path cards and the DMR ID entry have none;
+- Card corners are cut (10 px large cards, 8 px slim ones), chips, tags and the mode box 3 px; only pills (radius half
+  the height) are round;
+- Notices (`ui_notify()`): a white box on every theme, centred, at least 180 px wide, 20 px each side of the text,
+  4 px corner cuts; the kind's round badge on top (done green, failed or transmit red, the rest blue, the icon white
+  in it), the dark text centred under it; a faint shadow on a light theme.
+
 ## 5. Screens
 
 ### 5.1 Channel (DMR idle)
@@ -145,7 +158,7 @@ segments.
 ![VFO](manual/en/vfo-idle.png)
 
 - Top line: `VFO A` (17 px bold), step;
-- Receive and transmit frequency equally large (42 px bold, 5 decimals), each with an `RX` (green) / `TX` (red) chip
+- Receive and transmit frequency equally large (Saira SemiBold 40 px, 5 decimals, the last two digits small at 22 px), each with an `RX` (green) / `TX` (red) chip
   on the right and `MHz` under it;
 - The frequency being changed in the text colour, the other in the second text colour; the digit the step changes
   is underlined in the RX / TX colour, so the line shows both which frequency and what step; **SK2 + up / down**
@@ -155,17 +168,21 @@ segments.
 
 ### 5.3 DMR receive
 
-![DMR receive (channel)](manual/en/receive-channel.png) ![DMR receive (VFO)](manual/en/receive-vfo.png)
+![DMR receive](manual/en/receive-vfo.png)
 
 - The whole status bar green (its text, bars and icons dark on a dark theme's light green, white on a light theme's,
-  by contrast); it still shows slot and colour code;
+  by contrast);
 - Top line: the channel or VFO name (17 px bold, the size and place of the VFO screen's `VFO A`), the caller's DMR
   ID on the right;
-- Callsign (44 px bold; the DMR ID when neither the ID database nor the contacts know it) → name (22) → city,
-  state (20, label colour) → country (20) → position (pin icon; lit when the call carries GPS data, with distance
-  and direction);
+- The caller's card (no colour edge): callsign (44 px bold; the DMR ID when neither the ID database nor the contacts
+  know it) → name (24 bold) → city, state (20) → country (20; the pin, distance and direction on its right when the
+  call carries GPS data) → a hairline → the radio's receive and transmit frequencies (as the dual watch's: Saira 17,
+  receive in the text colour, transmit in its colour, no RX / TX; `--` on a receive-only channel; none when the
+  channel's frequencies are hidden);
 - Every line has a fixed place, empty when not known: nothing moves when the position comes mid-call;
-- Line → talk group → compact S meter; bottom bar as when idle (mode, power, bandwidth);
+- Under the card: the chips (talk group, the call's time ...) → compact S meter; bottom bar as when idle, DMR's slot
+  and colour code staying on its right (not moved to the status bar);
+- The callsign-only modes (M17, YSF, D-STAR): a shorter card, the callsign, the hairline and the frequencies;
 - Names and places come from the radio's ID database (written by `tools/ids/id_db.py`, an OpenGD77 database as
   fallback); city and state can be switched off in Display options (Caller's place), the country always shows
   (from the ID's first three digits when there is no database).
@@ -191,7 +208,8 @@ segments.
 - Two panels, each: name (channel or VFO), mode and power, receive and transmit frequency (small grey `RX` / `TX`,
   both frequencies in the normal colour);
 - The transmit path has a `PTT` chip (accent) top right, no background tint;
-- The path being received: a green line on the left, the S meter on its last line;
+- The selected path framed in the accent colour; the path being received framed in the receive colour, its card
+  faintly tinted (no colour edge), the other faded; the S meter on the last line;
 - A DMR call: the caller's callsign replaces the large name, the channel/VFO name moves to the panel's header, the
   ID top right; without a callsign the ID is large;
 - Transmit follows the path last heard, or the one chosen with up/down; Back returns to the single watch;
@@ -238,20 +256,28 @@ Dual watch, add to dual watch, channel ↔ VFO, filters, DMR filter; in the VFO 
 
 - **Event driven** (`src/ui/ui.c`): the UI task waits on an event queue (keys, knob, data changes, timers); nothing
   runs when nothing happens. Screens sit on a stack (`ui_push()` / `ui_pop()` / `ui_home()`).
-- **Screens describe what the screen is now**: each redraw draws the whole screen into the frame buffer;
-  `drivers/framebuffer.c` (240x320, 4 bits a pixel = a palette index) sends only the rectangles that changed, as
-  every LCD transfer is heard as a tick in the FM audio.
+- **Screens describe what the screen is now**: each redraw draws the whole screen; `drivers/framebuffer.c` sends only
+  the rectangles that changed, as every LCD transfer is heard as a tick in the FM audio. A whole screen in RGB565
+  (150 KB) doesn't fit in RAM, so it is drawn in 5 strips of 64 rows: `draw()` is called once per strip, the drawing
+  functions write only the rows of that strip, and each strip is sent when drawn. So `draw()` only draws, it never
+  changes state, and the live values it shows (signal, calls) are read once per frame (`app/frame_values.c`), else
+  the strips could disagree. As `draw()` runs 5 times a frame, what is not in the strip is skipped whole, formatting
+  and text widths included: the shared controls (bars, chips, tags, mode box, header line, S meter, `layout_text()`)
+  check it themselves, screens use `layout_row_drawn()` per row and `fb_strip_hits()` per block; data from the SPI
+  flash (the recent callers' names) is read once per frame (`ui_frame()`).
+- **Data events are merged**: one `UI_EVENT_DATA` in the queue at a time, its `what` bits added up, so a stream of
+  signal changes never fills the queue and loses keys; keys and the knob redraw at once, anything else at most every
+  50 ms (`UI_FRAME_MIN_MS`); the screen's timer and the queue are taken in turns.
 - **Notices** (`ui_notify()`, `src/ui/notice.c`, #105): a bubble over whatever screen is on top, for what the user
   should know at once (an APRS beacon going out and its result). Any task posts one through the event queue: two
   texts, a kind (info, transmit, done, failed: its icon) and how long it shows. The UI task draws it after
   the screen and closes it when its time is up or at the next key, knob step or PTT; that press only closes it (the
-  PTT still transmits). A solid card with round corners in the colour of the menus' selected row, the icon and the
-  text in the selected row's text colour, a shadow under it on a light theme.
+  PTT still transmits). Its look: 4.4.
 - **Menus and settings are tables** (`src/ui/list.c`, `ui_list_t`): label, icon, type (screen, submenu, bit, choice,
   number, custom), target. Left/right and the knob change values; the menu key opens screens and submenus only, and
   the bottom bar says `Select` only where it does (`item_selectable()`).
 - `graphics/`: fonts (proportional, grey levels, UTF-8; Chinese from the data flash), drawing, icons, `theme.c`
-  (the palette from a theme) and `themes/` (one file a theme);
+  (the colours of a theme) and `themes/` (one file a theme);
 - `ui/widgets/`: status_bar, bottom_bar (with the soft keys), list_view, channel_panel, s_meter, digit_entry;
 - `app/`: the screens (channel, VFO, receive panel `qso_panel.c`, dual watch, menus ...);
 - Text: English built in (`src/ui/text/text_en.c`, generated by `tools/text/gen_text.py` from
@@ -261,7 +287,7 @@ Dual watch, add to dual watch, channel ↔ VFO, filters, DMR filter; in the VFO 
 Screenshots:
 
 ```
-py tools/debug/fshot.py shot.png      # the frame buffer as a PNG
+py tools/debug/fshot.py shot.png      # a screenshot as a PNG: each strip held and read (about 20 s)
 py tools/debug/fkey.py down green     # key events into the UI queue, to step through screens with fshot
 ```
 

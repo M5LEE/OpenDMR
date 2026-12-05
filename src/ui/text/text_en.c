@@ -106,6 +106,7 @@ const char *const text_en[TEXT_COUNT] = {
     [TEXT_DELETE_CONTACT] = "Delete Contact",
     [TEXT_GROUP_CALL] = "Group Call",
     [TEXT_ALL_CALL] = "All Call",
+    [TEXT_UNKNOWN] = "Unknown",
     [TEXT_TONE_SCAN] = "Tone scan",
     [TEXT_LOW_BATTERY] = "LOW BATTERY !!!",
     [TEXT_AUTO] = "Auto",

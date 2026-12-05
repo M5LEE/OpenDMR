@@ -235,6 +235,7 @@ static void decay_change(int direction, uint8_t modifiers)
 static const ui_custom_t decay = {
     .format = decay_format,
     .change = decay_change,
+    .is_bool = true,
 };
 
 static void compressed_format(char *buffer, size_t size)
@@ -251,6 +252,7 @@ static void compressed_change(int direction, uint8_t modifiers)
 static const ui_custom_t compressed = {
     .format = compressed_format,
     .change = compressed_change,
+    .is_bool = true,
 };
 
 /* Smart beaconing */

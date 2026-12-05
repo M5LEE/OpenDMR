@@ -142,7 +142,7 @@ static void draw(void)
     int top = top_row();
 
     snprintf(position, sizeof(position), "%d/%d", top + 1, ROW_COUNT);
-    list_view_draw_title(text(TEXT_CALIBRATION), cal.valid ? position : NULL);
+    bars_draw_title(text(TEXT_CALIBRATION), cal.valid ? position : NULL);
 
     if (!cal.valid) {
         list_view_draw_text(text(TEXT_FACTORY_TABLE), text(TEXT_N_A), THEME_COLOUR_TEXT_LABEL);
@@ -157,7 +157,7 @@ static void draw(void)
             list_view_draw_row(row, &data);
         }
     }
-    bottom_bar_draw_soft_keys(NULL, text(TEXT_UI_BACK));
+    bars_draw_keys(NULL, text(TEXT_UI_BACK));
 }
 
 const ui_screen_t calibration_screen = {

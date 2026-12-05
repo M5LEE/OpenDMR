@@ -32,9 +32,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// The colours of the design by what they are for (docs/ui-design.md, 4.1): a theme gives each its value, and these 16
-// are the whole LCD palette (the screen holds palette entries: another theme recolours it at once). Anti-aliased text
-// takes the nearest of them (a theme's greys between its background and its text).
+// The colours of the design by what they are for (docs/ui-design.md, 4.1): a theme gives each its value. The screen
+// is true colour (framebuffer.h): anti-aliased text blends the real colours. The user's themes and the CPS store 16
+// (a theme file's layout).
 typedef enum {
     THEME_COLOUR_BACKGROUND = 0,
     THEME_COLOUR_LINE,        // the main area's separators, empty part of bars
@@ -70,16 +70,17 @@ typedef struct {
 #define THEME_ID_USERS 8
 #define THEME_ID_AUTO  0xFE // not a theme: display.c's auto choice
 
-void theme_init(void);                        // the user's themes read, the LCD palette set; once the LCD type is known
+void theme_init(void);                        // the user's themes read, the colours set; once the LCD type is known
 uint8_t theme_count(void);                    // the themes of the menu
 uint8_t theme_id(uint8_t index);              // the id of the menu's theme at that place
 int theme_index(uint8_t id);                  // the place of that theme in the menu; -1: not there (hidden, none)
 void theme_name(uint8_t id, char *buffer, uint32_t size); // in the language shown
 uint8_t theme_first(bool dark);               // the first dark (or light) theme of the menu
-void theme_set(uint8_t id);                   // its palette: the whole screen changes at once; not there: the first one
+void theme_set(uint8_t id);                   // its colours, from the next frame; not there: the first one
 uint8_t theme_current(void);                  // its id
 bool theme_dark(void);                        // the theme in use is a dark one
 uint16_t theme_colour(theme_colour_t colour); // native colour format
+uint16_t theme_card(void);                    // the cards' colour (paint.h), worked out from the theme's
 // The WCAG contrast of two colours of the theme in use, 1 - 21 (an icon on a fill shows from about 2.5)
 float theme_contrast(theme_colour_t a, theme_colour_t b);
 

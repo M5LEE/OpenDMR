@@ -128,3 +128,30 @@ void digit_entry_format_frequency(uint32_t frequency, char *out, size_t size)
 {
     snprintf(out, size, "%lu.%05lu", (unsigned long)(frequency / 100000), (unsigned long)(frequency % 100000));
 }
+
+int32_t digit_entry_draw_freq(const digit_entry_t *entry, int32_t x, int32_t y, const freq_style_t *style)
+{
+    // the characters as they will be: max digits and the dot
+    size_t length = (size_t)entry->max + ((entry->dot_after > 0) ? 1 : 0);
+    size_t at = 0;
+
+    for (int i = 0; i < entry->max; i++) {
+        bool small = style->small && ((at + style->small_count) >= length);
+        const font_t *font = small ? style->small : style->large;
+        int32_t dy = small ? (style->large->ascent - style->small->ascent) : 0;
+        char digit[2] = {((i < entry->count) ? entry->digits[i] : '0'), '\0'};
+        int32_t start = x;
+
+        x = font_draw_text(x, y + dy, digit, font, FONT_ALIGN_LEFT,
+                           theme_colour((i < entry->count) ? THEME_COLOUR_TEXT : THEME_COLOUR_OFF));
+        if (i == entry->count) {
+            draw_fill_rect(start, y + style->large->ascent + 2, x - start, CURSOR_H, THEME_COLOUR_ACCENT);
+        }
+        at++;
+        if ((entry->dot_after > 0) && (i == (entry->dot_after - 1))) {
+            x = font_draw_text(x, y, ".", style->large, FONT_ALIGN_LEFT, theme_colour(THEME_COLOUR_TEXT));
+            at++;
+        }
+    }
+    return x;
+}

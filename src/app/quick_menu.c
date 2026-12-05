@@ -602,15 +602,15 @@ static void draw(void)
     char position[16];
 
     if (confirming >= 0) {
-        list_view_draw_title(text(TEXT_QUICK_MENU), NULL);
+        bars_draw_title(text(TEXT_QUICK_MENU), NULL);
         list_view_draw_text(text((confirming == QM_VFO_TO_NEW) ? TEXT_NEW_CHANNEL : TEXT_OVERWRITE_QM),
                             text(TEXT_PLEASE_CONFIRM), THEME_COLOUR_TEXT);
-        bottom_bar_draw_soft_keys(text(TEXT_YES), text(TEXT_NO));
+        bars_draw_keys(text(TEXT_YES), text(TEXT_NO));
         return;
     }
 
     snprintf(position, sizeof(position), "%d/%d", (int)(selected + 1), m->count);
-    list_view_draw_title(text(TEXT_QUICK_MENU), position);
+    bars_draw_title(text(TEXT_QUICK_MENU), position);
 
     for (int row = 0; row < LIST_VIEW_ROWS; row++) {
         int index = list_row_index(row, selected, m->count);
@@ -621,17 +621,21 @@ static void draw(void)
         char value[VALUE_SIZE];
         const char *shown = format_item((item_t)m->items[index], name, sizeof(name), value, sizeof(value));
 
+        // the bool ones: switches (the lockout's Off is one of three values: not one)
+        item_t it = (item_t)m->items[index];
         list_view_row_t data = {
             .icon = ICONS_COUNT,
             .name = name,
             .value = shown,
             .selected = (index == selected),
+            .is_bool = (it == QM_CC_SCAN) || (it == QM_TS_FILTER) || (it == QM_DUAL_WATCH) || (it == QM_TALKAROUND) ||
+                       (it == QM_DISTANCE_SORT),
         };
 
         list_view_draw_row(row, &data);
     }
 
-    bottom_bar_draw_soft_keys(text(TEXT_UI_OK), text(TEXT_UI_CANCEL)); // keeps the changes (or does it) / puts them back
+    bars_draw_keys(text(TEXT_UI_OK), text(TEXT_UI_CANCEL)); // keeps the changes (or does it) / puts them back
 }
 
 static void leave(void)

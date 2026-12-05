@@ -36,12 +36,15 @@
 // and IMBE decoder (the p25/ submodule; the decoder in the overlay RAM), the voice to the speaker. Started by radio.c
 // on a P25 channel, once the RF and the modem are set up as for DMR.
 
+#define P25_UNIT_ALL 0xFFFFFF // the all-units address: a destination, never a real source
+
 typedef struct {
     bool active;     // a call is being received
     bool encrypted;  // its ALGID isn't clear: muted
     uint16_t nac;
     uint16_t tgid;   // group call (lco 0)
-    uint32_t src;    // 0: not known yet
+    uint32_t src;    // valid once src_known (0 before: not known yet)
+    bool src_known;  // an LDU1's link control (or the grant) gave src: then 0 or P25_UNIT_ALL means no identity (#324)
     uint32_t dst;    // unit to unit (lco 3)
     uint8_t lco;
     uint32_t voice_freq; // trunk following (p25_radio.c): the voice channel's frequency (10 Hz); 0: none

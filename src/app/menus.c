@@ -173,6 +173,7 @@ static void auto_timezone_change(int direction, uint8_t modifiers)
 static const ui_custom_t auto_timezone = {
     .format = auto_timezone_format,
     .change = auto_timezone_change,
+    .is_bool = true,
 };
 
 static void time_shown_format(char *buffer, size_t size)
@@ -230,6 +231,7 @@ static void caller_place_change(int direction, uint8_t modifiers)
 static const ui_custom_t caller_place = {
     .format = caller_place_format,
     .change = caller_place_change,
+    .is_bool = true,
 };
 
 static void recent_callers_format(char *buffer, size_t size)
@@ -246,6 +248,7 @@ static void recent_callers_change(int direction, uint8_t modifiers)
 static const ui_custom_t recent_callers = {
     .format = recent_callers_format,
     .change = recent_callers_change,
+    .is_bool = true,
 };
 
 // Channels with only their name (and zone, talk group...), without the RX / TX frequencies: Off, in Dual Watch only

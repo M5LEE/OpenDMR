@@ -47,7 +47,9 @@
  * option stays on, also over a power off during the scan (#198, #204). SK2 + the right key turns it off ("Close" on
  * its soft key while SK2 is held). Off: the home screen is the selected path.
  *
- * The PTT: on the path heard last for DW_FOLLOW_MS after its signal (the answer), else on the selected path.
+ * The PTT: on the path heard last for DW_FOLLOW_MS after its signal (the answer), else on the selected path. A path
+ * chosen with UP / DOWN takes the PTT at once (also during the hang after our own transmission), until a signal is
+ * heard again.
  */
 
 #include <stdio.h>
@@ -55,6 +57,7 @@
 #include "widgets.h"
 #include "extra_options.h"
 #include "draw.h"
+#include "paint.h"
 #include "fonts.h"
 #include "icons.h"
 #include "settings.h"
@@ -63,6 +66,7 @@
 #include "systime.h"
 #include "radio.h"
 #include "dmr.h"
+#include "frame_values.h"
 #include "dmr_ids.h"
 #include "last_heard.h"
 #include "tones.h"
@@ -94,14 +98,21 @@
 #define SQUELCH_MIN          1 // codeplug sql: 0 the band default, 1 .. 21: 0 .. 100 % (as the channel screen)
 #define SQUELCH_PERCENT_STEP 5
 
-#define PANEL_TOP    (WIDGET_STATUS_BAR_HEIGHT + 2)
-#define PANEL_HEIGHT ((WIDGET_BOTTOM_BAR_TOP - PANEL_TOP) / 2)
-// A path's lines, from its top (#220): the header (CH n, the mode, the power), the name large (the whole width), the
-// frequencies, the detail (TS / TG or the tones; the squelch on the right), the thin S meter (its reading, then
-// its segments). A row left out (the frequencies hidden by the display options) gives its room to the name (layout.c)
-#define ROWS_TOP 2
-enum { ROW_HEADER, ROW_NAME, ROW_FREQ, ROW_DETAIL, ROW_METER, ROWS };
-static const int16_t row_heights[ROWS] = {21, 30, 24, 23, S_METER_THIN_HEIGHT};
+// A path on a card (widgets.h): its edge in the receive colour while it receives, else in the accent colour when it is
+// the selected one. Its lines, from the card's top (#220): the header (CH n; the transmit tag, the mode's box and the
+// power on the right), the name large, the frequencies, the detail (TS / TG or the tones; the squelch on the right),
+// the S meter's bar. A row left out (the frequencies hidden by the display options) gives its room to the name
+#define CARD_TOP    38
+#define CARD_H      116
+#define CARD_STEP   122 // the second path's card from the first's top
+#define IN_X        (WIDGET_SAFE + CARD_EDGE + 8)
+#define IN_RIGHT    (FB_WIDTH - WIDGET_SAFE - 8)
+#define ROWS_TOP    4
+#define PILL_HEIGHT 18
+#define METER_Y     105 // the bar, from the card's top
+#define METER_H     6
+enum { ROW_HEADER, ROW_NAME, ROW_FREQ, ROW_DETAIL, ROWS };
+static const int16_t row_heights[ROWS] = {20, 32, 25, 22}; // the frequencies' row: room for their step marks (^)
 
 typedef enum {
     STATE_WATCHING, // switching between the two paths
@@ -127,6 +138,7 @@ static uint32_t heard_ms;
 static uint32_t redraw_ms;
 static bool opening = false;     // turned on: the home screen's channel or VFO becomes the selected path, on top
 static bool transmitted = false; // the transmit screen was pushed: back from it, stay on that path
+static bool chosen = false;      // UP / DOWN chose the selected path after the last signal: the PTT is there
 static bool sk2_held = false;    // the right soft key says "Close" (SK2 + the right key turns the dual watch off)
 static bool scan_paused = false; // a scan started on the home screen: off until it stops, the option kept on
 // The squelch of each channel path as it was on the home screen (changed with the keys there), kept while the dual
@@ -326,6 +338,9 @@ static int tx_path(uint32_t now)
     if (paths_same()) {
         return selected(); // one path watched: shown twice, the PTT tag on the selected panel
     }
+    if (chosen) {
+        return selected(); // chosen with UP / DOWN since the last signal
+    }
     if ((state == STATE_RECEIVING) || (state == STATE_HANG)) {
         return current;
     }
@@ -402,6 +417,7 @@ static bool watch(uint32_t now)
                 signal_ms = now;
                 heard = current;
                 heard_ms = now;
+                chosen = false; // a signal again: the answer follows it
             } else {
                 if (state == STATE_RECEIVING) {
                     state = STATE_HANG;
@@ -515,6 +531,11 @@ static void select_path(int i)
     }
     set_selected(i);
     settings_changed();
+    chosen = true; // the PTT on it now, not on the path just heard or transmitted on (DW_FOLLOW_MS)
+    heard = -1;
+    if (state == STATE_HANG) {
+        state = STATE_WATCHING; // the hang after the other path's signal or our transmission ended
+    }
     if (ui_under(go_to_selected, NULL, keep)) {
         if ((path_ref(i) > 0) && (kept[i].ref == path_ref(i)) && !vfo_screen_is_home()) {
             channel_screen_set_squelch(kept[i].sql); // the home screen on that channel again, with its squelch
@@ -627,13 +648,13 @@ static void draw_panel(int i, int tx)
 {
     const path_t *p = &paths[i];
     const codeplug_channel_t *ch = &p->channel;
-    int32_t top = PANEL_TOP + (i * PANEL_HEIGHT);
-    int32_t x = WIDGET_MARGIN + 4;
+    int32_t top = CARD_TOP + (i * CARD_STEP);
+    int32_t x = IN_X;
     int32_t lx = x;
     bool receiving = ((i == current) || paths_same()) && ((state == STATE_RECEIVING) || (state == STATE_HANG));
     bool ptt = (i == tx);
     bool typing = (i == selected()) && !vfo_screen_is_home() && (channel_screen_typed() > 0);
-    int32_t right = FB_WIDTH - WIDGET_MARGIN;
+    int32_t right = IN_RIGHT;
     int power = (ch->libre_dmr_power != 0) ? (ch->libre_dmr_power - 1) : settings.tx_power_level;
     char buffer[48];
     char detail[32];
@@ -641,6 +662,9 @@ static void draw_panel(int i, int tx)
     static const font_t *const name_fonts[] = {&font_roboto32_bold, &font_roboto24_bold};
     layout_row_t rows[ROWS];
 
+    if (!fb_strip_hits(top, top + CARD_H)) {
+        return;
+    }
     for (int r = 0; r < ROWS; r++) {
         rows[r].height = row_heights[r];
         rows[r].removed = false;
@@ -650,16 +674,22 @@ static void draw_panel(int i, int tx)
         !p->vfo && (extra_option(EXTRA_OPTION_HIDE_FREQUENCY) || extra_option(EXTRA_OPTION_HIDE_FREQUENCY_DW));
     int32_t name_height = layout_column(rows, ROWS, ROW_NAME, top + ROWS_TOP);
 
-    // The path with a signal: a green bar on the left
-    if (i == 1) { // between the two paths, to be seen
-        draw_fill_rect(WIDGET_MARGIN, top - 2, FB_WIDTH - (2 * WIDGET_MARGIN), 2, THEME_COLOUR_OFF);
-    }
+    // The card: the selected path's framed in the accent colour, the other plain; the receiving path's lit (the receive
+    // colour's frame, its face tinted: seen at a glance), the other then faded
+    bool other_receiving = !receiving && ((state == STATE_RECEIVING) || (state == STATE_HANG));
+
     if (receiving) {
-        draw_fill_rect(0, top + 4, 5, PANEL_HEIGHT - 8, THEME_COLOUR_RX);
+        card_draw_framed(top, top + CARD_H, CARD_RADIUS, theme_colour(THEME_COLOUR_RX), CARD_LIT_TINT, false);
+    } else if (other_receiving) {
+        card_draw_faded(top, top + CARD_H, CARD_RADIUS, false, 0);
+    } else if (i == selected()) {
+        card_draw_framed(top, top + CARD_H, CARD_RADIUS, theme_colour(THEME_COLOUR_ACCENT), 0, false);
+    } else {
+        card_draw(top, top + CARD_H, CARD_RADIUS, false, 0);
     }
 
     // A DMR call heard on this path: who is talking takes the large line, the path's name goes to the header
-    bool caller = receiving && (ch->mode == CODEPLUG_MODE_DMR) && dmr_call(&call);
+    bool caller = receiving && (ch->mode == CODEPLUG_MODE_DMR) && frame_dmr_call(&call);
     bool known = false; // its callsign: the large line, the ID top right; else the ID large
     char who[LAST_HEARD_TEXT_SIZE];
 
@@ -672,133 +702,143 @@ static void draw_panel(int i, int tx)
         }
     }
 
-    // CH n or VFO (a call: the path's name); on the right "PTT" (the transmit path), the mode and the power
-    if (caller) {
-        snprintf(buffer, sizeof(buffer), "%s", p->name);
-    } else if (p->vfo) {
-        snprintf(buffer, sizeof(buffer), "VFO");
-    } else {
-        snprintf(buffer, sizeof(buffer), "CH %d", path_ref(i));
-    }
-    draw_text(lx, rows[ROW_HEADER].y, buffer, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-    // The transmit path: the transmit icon, white on the transmit colour (as the TX labels), in a place of its own kept
-    // free on the other path too: the mode and the power stay where they are
-    int32_t ptt_w = 22;
+    // The header: CH n or VFO (a call: the path's name); on the far right the transmit path's tag, white on the
+    // transmit colour, its place kept on both paths (nothing moves when the transmit path or the right side changes);
+    // before it the power and the mode's box (a known caller: the ID instead)
+    const int32_t header_y = rows[ROW_HEADER].y;
+    const int32_t text_y = header_y - 1; // roboto17: 21 rows on the 20 of the header
+    const font_t *small = &font_roboto17;
+    if (layout_row_drawn(&rows[ROW_HEADER], 0)) {
+        const int32_t tag_w = tag_width(ICONS_TX, NULL, &font_roboto14);
 
-    if (ptt) {
-        draw_fill_rect(right - ptt_w, rows[ROW_HEADER].y, ptt_w, 20, THEME_COLOUR_TX);
-        // its art: 16 px of 20 from the left
-        icons_draw(right - ptt_w + 2, rows[ROW_HEADER].y + 1, ICONS_TX, THEME_COLOUR_WHITE);
-    }
-    right -= ptt_w + 6;
-    if (known) {
-        snprintf(buffer, sizeof(buffer), "ID %lu", (unsigned long)call.source);
-    } else {
-        snprintf(buffer, sizeof(buffer), "%s  %s", codeplug_mode_name(ch->mode),
-                 bottom_bar_power_label((power < 10) ? power : 9));
-    }
-    draw_text(right, rows[ROW_HEADER].y, buffer, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
+        right -= tag_w;
+        if (ptt) { // the transmit icon on a tag of the transmit colour (card.c)
+            (void)tag_draw(right, header_y - 1, PILL_HEIGHT + 2, ICONS_TX, NULL, &font_roboto14, THEME_COLOUR_TX);
+        }
+        right -= 6;
+        if (known) {
+            snprintf(buffer, sizeof(buffer), "ID %lu", (unsigned long)call.source);
+            right -= font_text_width(small, buffer);
+            draw_text(right, text_y, buffer, small, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
+        } else {
+            right -= font_text_width(small, bars_power_label((power < 10) ? power : 9));
+            draw_text(right, text_y, bars_power_label((power < 10) ? power : 9), small, FONT_ALIGN_LEFT,
+                      THEME_COLOUR_TEXT_LABEL);
+            // the mode on its box, as the bottom bar's (card.c)
+            right -= mode_box_width(&font_roboto14) + 8;
+            (void)mode_box_draw(right, header_y, PILL_HEIGHT, codeplug_mode_name(ch->mode), &font_roboto14);
+        }
 
-    int32_t name_w = (FB_WIDTH - WIDGET_MARGIN) - x; // the whole line (#220: the squelch on the detail line)
+        // On the left, in what the right side left: CH n or VFO in the text colour (a call: the path's name)
+        if (caller) {
+            snprintf(buffer, sizeof(buffer), "%s", p->name);
+        } else if (p->vfo) {
+            snprintf(buffer, sizeof(buffer), "VFO");
+        } else {
+            snprintf(buffer, sizeof(buffer), "CH %d", path_ref(i));
+        }
+        draw_text_fitted(x, text_y, buffer, small, right - 6 - x, THEME_COLOUR_TEXT);
+    }
 
     // The name, large; a call: the caller's callsign (its ID when not known); typed on the selected path: the channel
-    // number or the frequency
-    if ((i == selected()) && vfo_screen_is_home() && vfo_screen_draw_entry(x, rows[ROW_NAME].y, &font_roboto24_bold)) {
-        // the frequency being typed
-    } else if (typing) {
-        snprintf(buffer, sizeof(buffer), "-> %d", channel_screen_typed());
-        draw_text(x, rows[ROW_NAME].y, buffer, &font_roboto24_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
-    } else {
-        layout_text((caller ? who : p->name), name_fonts, 2, x, rows[ROW_NAME].y, name_w, name_height,
-                    THEME_COLOUR_TEXT);
+    // number or the frequency. The path not selected and quiet: its name in the label colour
+    theme_colour_t name_colour =
+        other_receiving ? THEME_COLOUR_TEXT_DIM
+                        : ((receiving || (i == selected())) ? THEME_COLOUR_TEXT : THEME_COLOUR_TEXT_LABEL);
+
+    if (layout_row_drawn(&rows[ROW_NAME], 0)) {
+        if ((i == selected()) && vfo_screen_is_home() && vfo_screen_draw_entry(x, rows[ROW_NAME].y, &font_roboto24_bold)) {
+            // the frequency being typed
+        } else if (typing) {
+            snprintf(buffer, sizeof(buffer), "-> %d", channel_screen_typed());
+            draw_text(x, rows[ROW_NAME].y, buffer, &font_roboto24_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+        } else {
+            layout_text((caller ? who : p->name), name_fonts, 2, x, rows[ROW_NAME].y, IN_RIGHT - x, name_height,
+                        name_colour);
+        }
     }
 
-    // "RX" and "TX" small, each before its frequency; the selected VFO: in the one the knob and the digits change, the
-    // digits its step changes marked (^), green (RX) or red (TX) (SK2 + UP / DOWN choose it)
+    // The receive and the transmit frequencies on one line in the dual watch's style (freq_text.h: Saira 17), no "RX" /
+    // "TX" (no room): the receive one in the text colour, the transmit one in its colour; the
+    // selected VFO: in the one the knob and the digits change, the digits its step changes marked (^) (SK2 + UP / DOWN
+    // choose it)
     bool edited_vfo = (i == selected()) && p->vfo && vfo_screen_is_home();
+    const freq_style_t *style = &FREQ_STYLE_DUAL_WATCH;
+    const int32_t freq_y = rows[ROW_FREQ].y + font_roboto17.ascent - style->large->ascent; // on the old baseline
 
     lx = x;
-    for (int f = 0; (f < 2) && !rows[ROW_FREQ].removed; f++) {
+    for (int f = 0; (f < 2) && layout_row_drawn(&rows[ROW_FREQ], 6); f++) { // the step marks under it
         uint32_t frequency = f ? ch->tx_freq : ch->rx_freq;
-        int32_t start;
+        int32_t start = lx;
 
-        lx = font_draw_text(lx, rows[ROW_FREQ].y + (font_roboto20.ascent - font_roboto14.ascent),
-                            text(f ? TEXT_UI_TX : TEXT_UI_RX),
-                            &font_roboto14, FONT_ALIGN_LEFT, theme_colour(THEME_COLOUR_TEXT_LABEL)) +
-             2;
         snprintf(buffer, sizeof(buffer), "%lu.%05lu", (unsigned long)(frequency / 100000),
                  (unsigned long)(frequency % 100000));
-        start = lx;
-        lx = font_draw_text(lx, rows[ROW_FREQ].y, buffer, &font_roboto20, FONT_ALIGN_LEFT,
-                            theme_colour(THEME_COLOUR_TEXT_SECOND));
+        lx = freq_text_draw(lx, freq_y, buffer, style, (f ? THEME_COLOUR_TX : THEME_COLOUR_TEXT));
         if (edited_vfo && ((f == 1) == vfo_screen_editing_tx())) {
-            // one pixel lower than the frequency line's room: clear of its digits
-            vfo_screen_draw_step_marks(start, rows[ROW_FREQ].y + 1, buffer, &font_roboto20, vfo_screen_step(),
-                                       f == 1, 5);
+            vfo_screen_draw_step_marks(start, freq_y, buffer, style, vfo_screen_step(), f == 1, 4);
         }
-        lx += 6; // both within the margin: xxx.xxxxx twice
+        lx += 12;
     }
 
     // The detail line: the timeslot and TG or the tones, and on the right the squelch of the analog modes (#175): its
     // icon and the value
-    int32_t detail_end = FB_WIDTH - WIDGET_MARGIN;
+    int32_t detail_end = IN_RIGHT;
 
-    if (codeplug_mode_is_analog(ch->mode)) {
-        int sql = (ch->sql != 0) ? ch->sql : settings.squelch_defaults[radio_band_of(ch->rx_freq)];
-        int32_t baseline = rows[ROW_DETAIL].y + font_roboto17.ascent;
+    if (layout_row_drawn(&rows[ROW_DETAIL], 0)) {
+        if (codeplug_mode_is_analog(ch->mode)) {
+            int sql = (ch->sql != 0) ? ch->sql : settings.squelch_defaults[radio_band_of(ch->rx_freq)];
+            int32_t baseline = rows[ROW_DETAIL].y + font_roboto17.ascent;
 
-        // the monitored path (#313): the speaker and "Monitor" in the warning colour instead
-        bool monitor = radio_monitoring_channel(ch);
-        theme_colour_t colour = monitor ? THEME_COLOUR_WARNING : THEME_COLOUR_TEXT_LABEL;
+            // the monitored path (#313): the speaker and "Monitor" in the warning colour instead
+            bool monitor = radio_monitoring_channel(ch);
+            theme_colour_t colour = monitor ? THEME_COLOUR_WARNING : THEME_COLOUR_TEXT_LABEL;
 
-        if (monitor) {
-            snprintf(buffer, sizeof(buffer), "%s", text(TEXT_KEY_MONITOR));
-        } else {
-            snprintf(buffer, sizeof(buffer), "%d%%", (sql - SQUELCH_MIN) * SQUELCH_PERCENT_STEP);
+            if (monitor) {
+                snprintf(buffer, sizeof(buffer), "%s", text(TEXT_KEY_MONITOR));
+            } else {
+                snprintf(buffer, sizeof(buffer), "%d%%", (sql - SQUELCH_MIN) * SQUELCH_PERCENT_STEP);
+            }
+            detail_end -= font_text_width(&font_roboto17, buffer);
+            draw_text(IN_RIGHT, rows[ROW_DETAIL].y, buffer, &font_roboto17, FONT_ALIGN_RIGHT, colour);
+            detail_end -= 4 + (monitor ? ICONS_WIDTH : ICONS_SQUELCH_WIDTH);
+            icons_draw(detail_end, baseline - 15, (monitor ? ICONS_SOUND : ICONS_SQUELCH), colour); // bars end on row 14
+            detail_end -= 8;
         }
-        detail_end -= font_text_width(&font_roboto17, buffer);
-        draw_text(FB_WIDTH - WIDGET_MARGIN, rows[ROW_DETAIL].y, buffer, &font_roboto17, FONT_ALIGN_RIGHT, colour);
-        detail_end -= 4 + (monitor ? ICONS_WIDTH : ICONS_SQUELCH_WIDTH);
-        icons_draw(detail_end, baseline - 15, (monitor ? ICONS_SOUND : ICONS_SQUELCH), colour); // bars end on row 14
-        detail_end -= 8;
-    }
-    if (ch->mode == CODEPLUG_MODE_DMR) {
-        snprintf(detail, sizeof(detail), "TS%d  TG %lu", ((ch->flag2 & 0x40) ? 2 : 1),
-                 (unsigned long)(p->talk_group & CODEPLUG_CONTACT_ID_MAX));
-    } else {
-        tone_text(ch, detail, sizeof(detail));
-    }
-    if (detail[0] != '\0') { // cut short before the squelch (only the longest tones: two DCS codes)
-        draw_text_fitted(x, rows[ROW_DETAIL].y, detail, &font_roboto17, detail_end - x, THEME_COLOUR_TEXT_LABEL);
+        if (ch->mode == CODEPLUG_MODE_DMR) {
+            // the timeslot, the colour code, the TG (no squelch on DMR: the line's room is theirs)
+            snprintf(detail, sizeof(detail), "TS%d  CC%u  TG %lu", ((ch->flag2 & 0x40) ? 2 : 1),
+                     (unsigned)codeplug_colour_code(ch), (unsigned long)(p->talk_group & CODEPLUG_CONTACT_ID_MAX));
+        } else {
+            tone_text(ch, detail, sizeof(detail));
+        }
+        if (detail[0] != '\0') { // cut short before the squelch (only the longest tones: two DCS codes)
+            draw_text_fitted(x, rows[ROW_DETAIL].y, detail, &font_roboto17, detail_end - x, THEME_COLOUR_TEXT_LABEL);
+        }
     }
 
-    // The thin S meter: the signal while receiving; else S0 grey, the segments off (its place kept: nothing moves)
-    s_meter_data_t meter = {.thin = true, .active = true, .open = receiving && radio_is_receiving()};
+    // The S meter's bar: the signal while receiving; else unlit (its place kept: nothing moves)
+    s_meter_data_t meter = {.active = true, .open = receiving && frame_receiving()};
 
-    s_meter_set_signal(&meter, receiving ? radio_signal_dbm() : -200);
-    s_meter_draw(rows[ROW_METER].y, &meter);
+    s_meter_set_signal(&meter, receiving ? frame_signal_dbm() : -200);
+    s_meter_draw_bar(x, top + METER_Y, IN_RIGHT - x, METER_H, &meter);
 }
 
 static void draw(void)
 {
-    status_bar_data_t status = {0};
-    s_meter_data_t meter = {.active = true, .open = radio_is_receiving()};
+    bars_status_t status = {0};
     bool typing = vfo_screen_is_home() ? vfo_screen_typing() : (channel_screen_typed() > 0);
 
-    // the signal bars as the home screens: from the S meter's reading (#175)
-    s_meter_set_signal(&meter, radio_signal_dbm());
-    status.state = meter.open ? STATUS_BAR_RECEIVING : STATUS_BAR_IDLE;
-    status.signal_bars = s_meter_bars(&meter);
-    status_bar_draw(&status);
+    status.state = frame_receiving() ? BARS_RECEIVING : BARS_IDLE;
+    bars_draw_status(&status);
     draw_panel(0, tx_path(systime_get_ms()));
     draw_panel(1, tx_path(systime_get_ms()));
     if (typing) {
-        bottom_bar_draw_soft_keys(text(TEXT_UI_OK), text(TEXT_UI_DELETE)); // as on the home screens
+        bars_draw_keys(text(TEXT_UI_OK), text(TEXT_UI_DELETE)); // as on the home screens
     } else {
         // The right key: where it goes (the selected path to the VFO or back to its channel); SK2 held: Close
         const char *right = sk2_held ? text(TEXT_UI_CLOSE) : (vfo_screen_is_home() ? text(TEXT_APRS_CHANNEL) : "VFO");
 
-        bottom_bar_draw_soft_keys(text(TEXT_MENU), right);
+        bars_draw_keys(text(TEXT_MENU), right);
     }
 }
 
@@ -809,3 +849,23 @@ const ui_screen_t dual_watch_screen = {
     .draw = draw,
     .channel = radio_channel,
 };
+
+void dual_watch_info(dual_watch_info_t *info)
+{
+    static const char *const STATES[] = {"watching", "checking", "receiving", "hang"};
+
+    info->on = dual_watch_is_on();
+    info->path[0] = path_ref(0);
+    info->path[1] = path_ref(1);
+    info->selected = selected();
+    info->current = current;
+    info->tx = tx_path(systime_get_ms());
+    info->state = STATES[state];
+}
+
+void dual_watch_paths_changed(void)
+{
+    if (dual_watch_is_on()) {
+        load_paths();
+    }
+}

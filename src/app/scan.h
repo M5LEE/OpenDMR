@@ -105,4 +105,13 @@ void scan_moved(scan_t *scan, uint32_t dwell_ms);
 // PTT stops it (and transmits: SCAN_KEY_NONE), SK1 / SK2 alone are left to the screen, another key stops it
 scan_key_t scan_key(scan_t *scan, const ui_event_t *ev);
 
+// Scan On Boot: one scan on the home screen the radio starts on, once it shows. The home screen's enter() calls
+// scan_on_boot_enter() (covered: dual watch shown over it, then none); its timer then asks scan_on_boot_take().
+// The setting is read once: turned on later in the menu, it waits for the next power on
+void scan_on_boot_enter(bool covered);
+bool scan_on_boot_take(void); // true once: start the scan now
+// None after all: a key or the knob on the home screen came first (its handle()), or the radio starts on the FM radio
+void scan_on_boot_input(const ui_event_t *ev);
+void scan_on_boot_cancel(void);
+
 #endif

@@ -91,6 +91,7 @@ typedef enum {
 #define UI_DATA_CPS        0x0040 // cps_screen.c: the CPS opened, rendered or closed its screen, or more data went
 #define UI_DATA_GPS        0x0080 // gps.c: the fix came or went (the status bar's GPS icon)
 #define UI_DATA_SMS        0x0100 // sms.c: a message came, or one sent got its result
+#define UI_DATA_CLI_SET   0x0400 // cli_ui.c: a "set" command waits for the home screen (cli_apply_set())
 #define UI_DATA_DUAL_WATCH 0x0200 // dual_watch.c: back after the scan that paused it (the home screens show it)
 
 // What a key event comes from, besides a key (0)
@@ -129,6 +130,9 @@ bool ui_post(const ui_event_t *ev); // from a task
 bool ui_post_from_isr(const ui_event_t *ev);
 
 void ui_push(const ui_screen_t *screen, void *arg);
+// As ui_push(), opened from a menu item: its icon (icons.h) on the screen's title (bars_draw_title())
+#define UI_NO_ICON 0xFF
+void ui_push_titled(const ui_screen_t *screen, void *arg, uint8_t icon);
 void ui_pop(void);
 void ui_replace(const ui_screen_t *screen, void *arg);
 void ui_home(void);
@@ -142,8 +146,11 @@ bool ui_handle_under(const ui_event_t *ev, bool (*keep)(void)); // ui_under() wi
 // without a change. The UI task does it after each event; before a transmission it is done at once (tx_screen.c)
 void ui_tune(void);
 void ui_redraw(void);    // after the current event
+// The frame being drawn (each strip of it calls the screen's draw(): frame_values.h)
+uint32_t ui_frame(void);
 const ui_screen_t *ui_top_screen(void); // the screen on top
 void *ui_arg(void);      // the arg the screen on top was pushed with
+uint8_t ui_title_icon(void); // the icon the screen on top was pushed with (ui_push_titled()); UI_NO_ICON: none
 int32_t *ui_state(void); // a value kept for the screen on top, 0 when pushed (e.g. its selected row)
 
 void ui_timer_start(uint32_t ms); // one UI_EVENT_TIMER for the screen on top, after ms

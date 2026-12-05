@@ -162,7 +162,13 @@ int32_t RAM_CODE font_draw_char(int32_t x, int32_t y, uint32_t code, const font_
         font_cjk_glyph_t ext;
 
         if ((code >= 0x80) && font_cjk_get_glyph(code, font->ascent, &ext)) {
-            font_cjk_draw_glyph(x, y + font->ascent, &ext, colour);
+            int32_t top = y + font->ascent + ext.top;
+
+            // the glyph's bitmap is read from the data flash and unpacked: only when its rows are in the strip drawn
+            // (framebuffer.h)
+            if ((top < fb_strip_bottom()) && ((top + ext.height) > fb_strip_top())) {
+                font_cjk_draw_glyph(x, y + font->ascent, &ext, colour);
+            }
             return ext.advance;
         }
         return 0;
@@ -185,6 +191,11 @@ int32_t font_draw_text(int32_t x, int32_t y, const char *text, const font_t *fon
         x -= (font_text_width(font, text) / 2);
     } else if (align == FONT_ALIGN_RIGHT) {
         x -= font_text_width(font, text);
+    }
+
+    // a line not in the strip drawn (framebuffer.h): only where it ends (a glyph may reach a little over its line)
+    if ((y >= fb_strip_bottom()) || ((y + font->line_height + 4) <= fb_strip_top())) {
+        return x + font_text_width(font, text);
     }
 
     while ((code = font_utf8_next(&text)) != 0) {

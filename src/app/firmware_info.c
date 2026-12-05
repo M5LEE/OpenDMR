@@ -69,7 +69,7 @@ static void draw(void)
     int32_t y = LIST_VIEW_TOP + (5 * LIST_VIEW_ROW_HEIGHT) + 12;
     list_view_row_t row = {.icon = ICONS_COUNT};
 
-    list_view_draw_title(text(TEXT_FIRMWARE_INFO), NULL);
+    bars_draw_title(text(TEXT_FIRMWARE_INFO), NULL);
 
     row.name = "OpenDMR";
 #if defined(GITVERSION)
@@ -98,13 +98,14 @@ static void draw(void)
     row.value = rf;
     list_view_draw_row(4, &row);
 
-    draw_text(WIDGET_MARGIN, y, text(TEXT_CREDITS), font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
+    // the credits under the rows, their text where the rows' is (list_view.c: the safe margin + 6)
+    draw_text(WIDGET_SAFE + 6, y, text(TEXT_CREDITS), font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
     y += font->line_height + 4;
-    draw_text(WIDGET_MARGIN, y, "OpenGD77  OpenUV008", font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
+    draw_text(WIDGET_SAFE + 6, y, "OpenGD77  OpenUV008", font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
     y += font->line_height;
-    draw_text(WIDGET_MARGIN, y, "OpenDM32  FreeRTOS", font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
+    draw_text(WIDGET_SAFE + 6, y, "OpenDM32  FreeRTOS", font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
 
-    bottom_bar_draw_soft_keys(NULL, text(TEXT_UI_BACK));
+    bars_draw_keys(NULL, text(TEXT_UI_BACK));
 }
 
 const ui_screen_t firmware_info_screen = {

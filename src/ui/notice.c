@@ -28,10 +28,9 @@
 
 /*
  * OpenDMR, UI: the notice bubble (ui_notify() in ui.h, shown by the UI task over the screen on top), as the toasts of
- * the phone apps: a solid card with round corners in the middle of the screen, a large icon of its kind, the text
- * centred under it. The card is the colour of the menus' selected row (THEME_COLOUR_ACCENT), the icon and the text
- * the selected row's text colour (THEME_COLOUR_ON_ACCENT): the kind's own colours (transmit, receive, warning) are
- * lost on the accent of several themes, so the icon's shape tells the kind. A shadow under it on a light theme.
+ * the phone apps: a white box in the middle of the screen, the same on every theme (seen over any screen), the kind's
+ * badge on top (a circle of its colour: done green, an error or a transmission red, the rest blue; the icon white in
+ * it), the dark text centred under it. A faint shadow under it on a light theme.
  */
 
 #include <stddef.h>
@@ -39,33 +38,28 @@
 #include "framebuffer.h"
 #include "theme.h"
 #include "draw.h"
+#include "paint.h"
+#include "widgets.h"
 #include "fonts.h"
 #include "ui.h"
 
-#define WIDTH_MIN   150
-#define WIDTH_MAX   (FB_WIDTH - 12)
-#define PADDING_X   14
+#define WIDTH_MIN   180
+#define WIDTH_MAX   (FB_WIDTH - (2 * WIDGET_SAFE))
+#define PADDING_X   20
 #define PADDING_TOP 14
 #define PADDING_BOT 12
-#define ICON_H      30
-#define ICON_GAP    8
+#define ICON_H      44 // the kind's badge: a circle of its colour, the icon white in it
+#define ICON_GAP    10
 #define LINE_GAP    2
-#define RADIUS      10
-#define SHADOW      3
+#define RADIUS      4 // a small cut, as the chips and tags (10 was too large for a box this size)
+#define SHADOW      3  // under it, light themes: faint
+#define SHADOW_ALPHA 5 // of FB_ALPHA_OPAQUE
+#define FACE        0xFFFFFF // white on every theme: seen over any screen
+#define INK         0x1C1C1E // the text: dark on the white
+#define HUE_OK      0x34C759
+#define HUE_ERROR   0xFF453A
+#define HUE_INFO    0x0A84FF
 #define TEXT_SIZE   96
-
-// A filled rectangle with round corners
-static void round_rect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, theme_colour_t colour)
-{
-    uint16_t c = theme_colour(colour);
-
-    fb_fill(x + r, y, x + w - r, y + h, c);
-    fb_fill(x, y + r, x + w, y + h - r, c);
-    draw_fill_circle(x + r, y + r, 4 * r, colour);
-    draw_fill_circle(x + w - r - 1, y + r, 4 * r, colour);
-    draw_fill_circle(x + r, y + h - r - 1, 4 * r, colour);
-    draw_fill_circle(x + w - r - 1, y + h - r - 1, 4 * r, colour);
-}
 
 // A line 4 pixels wide (draw_line()'s thick one is 2 x 2: four of them)
 static void wide_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, theme_colour_t colour)
@@ -139,8 +133,11 @@ void ui_notice_draw(text_id_t line1, text_id_t line2, const char *line2_text, ui
 {
     const font_t *font = &font_roboto20;
     bool dark = theme_dark();
-    theme_colour_t card = THEME_COLOUR_ACCENT;
-    theme_colour_t ink = THEME_COLOUR_ON_ACCENT;
+    // a white box (the same on every theme: seen over any screen), the kind's badge on top (done green, an error or a
+    // transmission red, the rest blue) with the icon white in it, the text dark under it
+    uint32_t hue = ((kind == UI_NOTICE_OK) || (kind == UI_NOTICE_UNLOCK)) ? HUE_OK
+                   : ((kind == UI_NOTICE_ERROR) || (kind == UI_NOTICE_TX)) ? HUE_ERROR
+                                                                           : HUE_INFO;
     const char *t1 = text(line1);
     const char *t2 = line2_text ? line2_text : (line2 < TEXT_COUNT) ? text(line2) : NULL;
     char joined[TEXT_SIZE];
@@ -173,19 +170,21 @@ void ui_notice_draw(text_id_t line1, text_id_t line2, const char *line2_text, ui
     int32_t y = (FB_HEIGHT - h) / 2;
     int32_t inner = w - (2 * PADDING_X);
 
-    if (!dark) {
-        round_rect(x + 1, y + SHADOW, w, h, RADIUS, THEME_COLOUR_OFF); // the shadow
+    if (!dark) { // the shadow
+        paint_round_rect(x + 1, y + SHADOW, w, h, RADIUS, theme_colour(THEME_COLOUR_TEXT_DIM), SHADOW_ALPHA);
     }
-    round_rect(x, y, w, h, RADIUS, card);
-    icon(kind, x + (w / 2), y + PADDING_TOP + (ICON_H / 2), ink);
+    paint_round_rect(x, y, w, h, RADIUS, paint_rgb(FACE), FB_ALPHA_OPAQUE);
+    paint_round_rect(x + ((w - ICON_H) / 2), y + PADDING_TOP, ICON_H, ICON_H, ICON_H / 2, paint_rgb(hue),
+                     FB_ALPHA_OPAQUE); // a circle: round, anti-aliased
+    icon(kind, x + (w / 2), y + PADDING_TOP + (ICON_H / 2), THEME_COLOUR_WHITE);
 
     int32_t ty = y + PADDING_TOP + ICON_H + ICON_GAP;
 
     for (int i = 0; (i < 2) && lines[i]; i++) {
         int32_t lw = font_text_width(font, lines[i]);
 
-        lw = (lw > inner) ? inner : lw;
-        draw_text_fitted(x + ((w - lw) / 2), ty, lines[i], font, inner, ink);
+        lw = (lw > inner) ? inner : lw; // the lines were made to fit (one, or two when that is too wide)
+        font_draw_text(x + ((w - lw) / 2), ty, lines[i], font, FONT_ALIGN_LEFT, paint_rgb(INK));
         ty += font->line_height + LINE_GAP;
     }
 }

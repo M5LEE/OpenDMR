@@ -37,6 +37,7 @@
 #include "framebuffer.h"
 #include "theme.h"
 #include "systime.h"
+#include "util.h"
 #include "sound.h"
 #include "radio.h"
 #include "ui.h"
@@ -56,11 +57,15 @@ typedef struct {
     const ui_screen_t *screen;
     void *arg;     // given to ui_push(), kept for the level
     int32_t state; // the screen's own value for this level (e.g. the selected row of a list)
+    uint8_t icon;  // of the menu item that opened it, on its title (ui_push_titled()); UI_NO_ICON: none
 } level_t;
 
 static level_t stack[STACK_DEPTH];
 static int depth = 0;
 static bool redraw = false;
+static bool redraw_now = false; // a key or the knob changed the screen: drawn without waiting
+static uint32_t frame_ms;         // the last frame's start (systime_get_ms())
+#define UI_FRAME_MIN_MS 50      // between frames drawn for anything but a key: 20 a second at most
 
 static const int16_t *key_beep = SOUND_KEY; // the next key beep (nextKeyBeepMelody, ui_key_beep()), then back to it
 
@@ -89,11 +94,35 @@ int ui_key_digit(uint8_t key)
 
 volatile uint32_t ui_post_drops; // events lost: the queue full (over the cable)
 
+// The data events (UI_EVENT_DATA) merged: one in the queue at a time, the UI_DATA_x of the others added to it until the
+// UI task takes it. The dual watch's signal changes came faster than the screens were drawn: the queue stayed full and
+// the keys were lost
+static uint16_t data_what;   // UI_DATA_x posted since the one in the queue was taken
+static bool data_queued = false; // a data event in the queue
+
 bool ui_post(const ui_event_t *ev)
 {
+    if (ev->type == UI_EVENT_DATA) {
+        taskENTER_CRITICAL();
+        bool queued = data_queued;
+
+        data_what |= ev->what;
+        data_queued = true;
+        taskEXIT_CRITICAL();
+        if (queued) {
+            return true;
+        }
+    }
+
     bool ok = queue && (xQueueSend(queue, ev, 0) == pdTRUE);
+
     if (!ok) {
         ui_post_drops++;
+        if (ev->type == UI_EVENT_DATA) {
+            taskENTER_CRITICAL();
+            data_queued = false; // its UI_DATA_x stay for the next one
+            taskEXIT_CRITICAL();
+        }
     }
     return ok;
 }
@@ -130,6 +159,11 @@ static void enter_top(void *arg)
 
 void ui_push(const ui_screen_t *screen, void *arg)
 {
+    ui_push_titled(screen, arg, UI_NO_ICON);
+}
+
+void ui_push_titled(const ui_screen_t *screen, void *arg, uint8_t icon)
+{
     if (depth >= STACK_DEPTH) {
         return;
     }
@@ -137,6 +171,7 @@ void ui_push(const ui_screen_t *screen, void *arg)
     stack[depth].screen = screen;
     stack[depth].arg = arg;
     stack[depth].state = 0;
+    stack[depth].icon = icon;
     depth++;
     enter_top(arg);
 }
@@ -157,7 +192,7 @@ void ui_replace(const ui_screen_t *screen, void *arg)
     if (depth == 0) {
         depth = 1;
     }
-    stack[depth - 1].screen = screen;
+    stack[depth - 1].screen = screen; // the level's icon kept: the same item's screens one after the other
     stack[depth - 1].arg = arg;
     stack[depth - 1].state = 0;
     enter_top(arg);
@@ -215,6 +250,11 @@ const ui_screen_t *ui_top_screen(void)
 void *ui_arg(void)
 {
     return (depth > 0) ? stack[depth - 1].arg : NULL;
+}
+
+uint8_t ui_title_icon(void)
+{
+    return (depth > 0) ? stack[depth - 1].icon : UI_NO_ICON;
 }
 
 int32_t *ui_state(void)
@@ -342,19 +382,60 @@ static bool notice_event(const ui_event_t *ev)
     return false;
 }
 
+// The longest frame and the last one in microseconds (read over the cable; framebuffer.c: about 21 ms on average)
+volatile uint32_t ui_frame_us[2];
+static uint32_t frame_number;
+
+uint32_t ui_frame(void)
+{
+    return frame_number;
+}
+
+#define CAPTURE_HOLD_MS 10000 // a screenshot strip waits for the tool at most this long (30 KB at 115200: 3 s)
+
+// A screenshot (tools/debug/fshot.py): the strip asked for stays in the buffer until the tool has read it; returns
+// the microseconds it was held (not counted in the frame's time)
+static uint32_t capture_hold(int32_t strip)
+{
+    if (fb_capture_strip != (uint32_t)strip) {
+        return 0;
+    }
+    uint32_t t0 = systime_get_us();
+
+    fb_capture_held = (uint32_t)strip;
+    for (uint32_t waited = 0; (fb_capture_strip == (uint32_t)strip) && (waited < CAPTURE_HOLD_MS); waited += 10) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    fb_capture_held = FB_STRIPS;
+    return systime_get_us() - t0;
+}
+
+// The screen is drawn once per strip (framebuffer.h): each strip cleared, the screen and the notice drawn into it,
+// what changed sent. The screens' draw() functions only draw, so each call gives the same picture.
 static void draw(void)
 {
-    fb_clear(theme_colour(THEME_COLOUR_BACKGROUND));
-    if (top() && top()->draw) {
-        top()->draw();
-    }
-    if (notice.showing) {
-        ui_notice_draw(notice.line1, notice.line2, (notice.line2 == NOTICE_TEXT) ? notice_text : NULL, notice.kind);
-        if ((notice.kind <= UI_NOTICE_MAIL) && notice_actions[notice.kind]) {
-            bottom_bar_draw_soft_keys(text(notice_labels[notice.kind]), text(TEXT_UI_CLOSE));
+    uint32_t t0 = systime_get_us();
+    uint32_t held = 0;
+
+    frame_number++;
+    for (int32_t strip = 0; strip < FB_STRIPS; strip++) {
+        fb_strip_begin(strip);
+        fb_clear(theme_colour(THEME_COLOUR_BACKGROUND));
+        if (top() && top()->draw) {
+            top()->draw();
         }
+        if (notice.showing) {
+            ui_notice_draw(notice.line1, notice.line2, (notice.line2 == NOTICE_TEXT) ? notice_text : NULL, notice.kind);
+            if ((notice.kind <= UI_NOTICE_MAIL) && notice_actions[notice.kind]) {
+                bars_draw_keys(text(notice_labels[notice.kind]), text(TEXT_UI_CLOSE));
+            }
+        }
+        fb_flush();
+        held += capture_hold(strip);
     }
-    fb_flush();
+
+    ui_frame_us[1] = systime_get_us() - t0 - held;
+    ui_frame_us[0] = MAX(ui_frame_us[0], ui_frame_us[1]);
 }
 
 static const ui_screen_t *start_on_top; // pushed over the home screen when the UI task starts
@@ -369,6 +450,7 @@ void ui_set_event_hook(bool (*hook)(const ui_event_t *ev))
 static void ui_task(void *arg)
 {
     ui_event_t ev;
+    bool queue_turn = false; // a timer event just given: the queue first next time (if it has one)
 
     (void)arg;
     enter_top(NULL);
@@ -378,18 +460,31 @@ static void ui_task(void *arg)
     ui_tune();
 
     for (;;) {
-        if (redraw) {
+        uint32_t now = systime_get_ms();
+
+        // A key or the knob: drawn at once; anything else (the signal, the battery, a screen's timer) at most every
+        // UI_FRAME_MIN_MS, its changes drawn together (a stream of them kept the UI drawing all the time)
+        if (redraw && (redraw_now || ((int32_t)(now - frame_ms) >= UI_FRAME_MIN_MS))) {
             redraw = false;
+            redraw_now = false;
+            frame_ms = now;
             draw();
+            now = systime_get_ms();
         }
 
         TickType_t wait = portMAX_DELAY;
-        uint32_t now = systime_get_ms();
+
+        if (redraw) {
+            int32_t left = UI_FRAME_MIN_MS - (int32_t)(now - frame_ms);
+
+            wait = (left > 0) ? pdMS_TO_TICKS(left) : 0;
+        }
 
         if (timer_running) {
             int32_t left = (int32_t)(timer_due_ms - now);
+            TickType_t until = (left > 0) ? pdMS_TO_TICKS(left) : 0;
 
-            wait = (left > 0) ? pdMS_TO_TICKS(left) : 0;
+            wait = (until < wait) ? until : wait;
         }
         if (notice.showing) {
             int32_t left = (int32_t)(notice.due_ms - now);
@@ -398,7 +493,24 @@ static void ui_task(void *arg)
             wait = (until < wait) ? until : wait;
         }
 
-        if (xQueueReceive(queue, &ev, wait) != pdTRUE) {
+        // the notice's time up, the screen's timer when it is due: looked at before the queue, not only when it times
+        // out (see below)
+        if (notice.showing && ((int32_t)(notice.due_ms - now) <= 0)) {
+            notice.showing = false; // its time is up
+            redraw = true;
+            continue;
+        }
+        // the screen's timer when it is due and the queue had its turn since the last one: events coming one after
+        // the other (a strong signal's UI_DATA_SIGNAL) never left the queue empty for the timer to time out (the dual
+        // watch stood still on a DMR signal); the timer each time, the keys never came (a 10 ms timer is due again
+        // after each frame drawn). Taken in turns
+        bool timer_now = timer_running && !queue_turn && ((int32_t)(timer_due_ms - now) <= 0);
+
+        queue_turn = timer_now;
+        if (timer_now) {
+            timer_running = false;
+            ev.type = UI_EVENT_TIMER;
+        } else if (xQueueReceive(queue, &ev, wait) != pdTRUE) {
             now = systime_get_ms();
             if (notice.showing && ((int32_t)(notice.due_ms - now) <= 0)) {
                 notice.showing = false; // its time is up
@@ -409,6 +521,13 @@ static void ui_task(void *arg)
             }
             timer_running = false;
             ev.type = UI_EVENT_TIMER;
+        }
+        if (ev.type == UI_EVENT_DATA) {
+            taskENTER_CRITICAL();
+            ev.what = data_what; // with those merged into it (ui_post())
+            data_what = 0;
+            data_queued = false;
+            taskEXIT_CRITICAL();
         }
         if (notice_event(&ev)) {
             continue;
@@ -422,6 +541,10 @@ static void ui_task(void *arg)
         }
         if (top() && top()->handle && top()->handle(&ev)) {
             redraw = true;
+        }
+        if ((ev.type == UI_EVENT_KEY_PRESS) || (ev.type == UI_EVENT_KEY_LONG) || (ev.type == UI_EVENT_KEY_REPEAT) ||
+            (ev.type == UI_EVENT_KEY_RELEASE) || (ev.type == UI_EVENT_ROTARY)) {
+            redraw_now = redraw; // what the key changed shown at once
         }
         ui_tune();
         // The key beep after the screen handled the key (keyBeepHandler()): on a release (a short press), a long

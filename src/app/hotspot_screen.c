@@ -34,8 +34,9 @@
  * nothing, but the right key with BlueDV, which ends it (MMDVMHost would not recover from a hotspot that went away).
  *
  *   status bar: DMR, the colour code, receiving / transmitting
- *   "Hotspot", then the call (the caller's ID and the TG / PC) received or transmitted, else the host's IP address
- *   the frequency (R when receiving, T when transmitting) and the power
+ *   "Hotspot" and the power, then the call (the caller's ID and the TG / PC) received or transmitted, else the host's
+ *   IP address
+ *   the frequency (RX when receiving, TX when transmitting)
  */
 
 #include <stdio.h>
@@ -47,11 +48,20 @@
 #include "hotspot.h"
 #include "hotspot_screen.h"
 
-#define TITLE_Y   60
-#define CALL_Y    120
-#define TARGET_Y  160
-#define FREQ_Y    220
-#define POWER_Y   250
+// The card style (widgets.h): "Hotspot" and the power on the header line; the call plain (an RX / TX tag, the caller's
+// ID large under it, the TG / PC on a chip under that); the frequency on a card of its own (cards are for frequencies)
+#define CALL_Y       60 // the call's room: the tag, the ID; what isn't a call centred in it
+#define CALL_H       72
+#define TAG_H        20
+#define ID_Y         (CALL_Y + TAG_H + 2)
+#define ID_H         (CALL_Y + CALL_H - ID_Y)
+#define CHIPS_GAP    4 // under the call's room
+#define FREQ_CARD_Y  168
+#define FREQ_CARD_H  56
+#define FREQ_LABEL_W 26                            // the frequency after "RX" / "TX" (channel_panel.c)
+#define EDGE_IN_X    (WIDGET_SAFE + CARD_EDGE + 8) // text on a card after its colour edge
+#define IN_RIGHT     (FB_WIDTH - WIDGET_SAFE - 8)
+#define CALL_RIGHT   (FB_WIDTH - WIDGET_SAFE)
 
 static bool shown = false;
 
@@ -100,10 +110,39 @@ static const codeplug_channel_t *radio_channel(void)
     return UI_CHANNEL_KEPT;
 }
 
-static void format_frequency(char *buffer, size_t size, char prefix, uint32_t frequency)
+// A call (received or transmitted): a tag "RX" / "TX" in its colour, the text large under it in the text colour
+static void draw_call(const char *call, bool tx)
 {
-    snprintf(buffer, size, "%c %lu.%05lu MHz", prefix, (unsigned long)(frequency / 100000),
-             (unsigned long)(frequency % 100000));
+    static const font_t *const fonts[] = {&font_roboto44_bold, &font_roboto32_bold};
+
+    (void)tag_draw(WIDGET_SAFE, CALL_Y, TAG_H, ICONS_COUNT, text(tx ? TEXT_UI_TX : TEXT_UI_RX), &font_roboto12_bold,
+                   (tx ? THEME_COLOUR_TX : THEME_COLOUR_RX));
+    layout_text(call, fonts, 2, WIDGET_SAFE, ID_Y, CALL_RIGHT - WIDGET_SAFE, ID_H, THEME_COLOUR_TEXT);
+}
+
+// What isn't a call (waiting, POCSAG, the host's address): 20 px in the second text colour, centred in the call's room
+static void draw_idle(const char *what)
+{
+    draw_text_fitted(WIDGET_SAFE, CALL_Y + ((CALL_H - font_roboto20.line_height) / 2), what, &font_roboto20,
+                     CALL_RIGHT - WIDGET_SAFE, THEME_COLOUR_TEXT_SECOND);
+}
+
+// The frequency's card: "RX" / "TX" (receiving or transmitting) and the frequency in the channel screen's style, "MHz"
+// on its baseline at the right
+static void draw_frequency(bool tx, uint32_t frequency)
+{
+    const freq_style_t *style = &FREQ_STYLE_CHANNEL;
+    theme_colour_t colour = tx ? THEME_COLOUR_TX : THEME_COLOUR_RX;
+    int32_t baseline = FREQ_CARD_Y + (FREQ_CARD_H / 2) + ((style->large->ascent * 3) / 10); // the digits centred
+    char buffer[16];
+
+    card_draw(FREQ_CARD_Y, FREQ_CARD_Y + FREQ_CARD_H, CARD_RADIUS, true, theme_colour(colour));
+    draw_text(EDGE_IN_X, baseline - font_roboto12_bold.ascent, text(tx ? TEXT_UI_TX : TEXT_UI_RX), &font_roboto12_bold,
+              FONT_ALIGN_LEFT, colour);
+    digit_entry_format_frequency(frequency, buffer, sizeof(buffer));
+    (void)freq_text_draw(EDGE_IN_X + FREQ_LABEL_W, baseline - style->large->ascent, buffer, style, THEME_COLOUR_TEXT);
+    draw_text(IN_RIGHT, baseline - font_roboto12.ascent, "MHz", &font_roboto12, FONT_ALIGN_RIGHT,
+              THEME_COLOUR_TEXT_DIM);
 }
 
 static void draw(void)
@@ -111,56 +150,53 @@ static void draw(void)
     char buffer[40];
     char cc[8];
     hotspot_status_t s;
-    status_bar_data_t bar = {0};
+    bars_status_t bar = {0};
     bool tx;
 
     hotspot_get_status(&s);
     tx = (s.show == HOTSPOT_SHOW_TX) || (s.show == HOTSPOT_SHOW_CW);
     snprintf(cc, sizeof(cc), "CC%u", s.colour_code);
-    bar.state = tx ? STATUS_BAR_TRANSMITTING : ((s.show == HOTSPOT_SHOW_RX) ? STATUS_BAR_RECEIVING : STATUS_BAR_IDLE);
+    bar.state = tx ? BARS_TRANSMITTING : ((s.show == HOTSPOT_SHOW_RX) ? BARS_RECEIVING : BARS_IDLE);
     bar.item1 = "DMR";
     bar.item1_bold = true;
     bar.item2 = cc;
-    status_bar_draw(&bar);
+    bars_draw_status(&bar);
 
-    draw_text(FB_WIDTH / 2, TITLE_Y, text(TEXT_HOTSPOT_MODE), &font_roboto32_bold, FONT_ALIGN_CENTER,
-              THEME_COLOUR_TEXT);
+    // "Hotspot", the power on the right (none while waiting)
+    header_line_draw(HEADER_LINE_Y, text(TEXT_HOTSPOT_MODE),
+                     ((s.show != HOTSPOT_SHOW_WAITING) && (s.power_level >= 0)) ? bars_power_label(s.power_level)
+                                                                                : NULL);
 
     switch (s.show) {
         case HOTSPOT_SHOW_WAITING:
-            draw_text(FB_WIDTH / 2, CALL_Y, text(TEXT_UI_HOTSPOT_WAITING), &font_roboto20, FONT_ALIGN_CENTER,
-                      THEME_COLOUR_TEXT_SECOND);
+            draw_idle(text(TEXT_UI_HOTSPOT_WAITING));
             break;
         case HOTSPOT_SHOW_CW:
-            draw_text(FB_WIDTH / 2, CALL_Y, "<CW ID>", &font_roboto22, FONT_ALIGN_CENTER, THEME_COLOUR_TX);
+            draw_call("<CW ID>", true);
             break;
         case HOTSPOT_SHOW_RX:
         case HOTSPOT_SHOW_TX:
             snprintf(buffer, sizeof(buffer), "ID %lu", (unsigned long)s.source);
-            draw_text(FB_WIDTH / 2, CALL_Y, buffer, &font_roboto22, FONT_ALIGN_CENTER,
-                      tx ? THEME_COLOUR_TX : THEME_COLOUR_RX);
-            if (s.destination != 0) {
+            draw_call(buffer, tx);
+            if (s.destination != 0) { // the TG or PC on a chip under it
                 snprintf(buffer, sizeof(buffer), "%s %lu", text(s.private_call ? TEXT_PC : TEXT_TG),
                          (unsigned long)s.destination);
-                draw_text(FB_WIDTH / 2, TARGET_Y, buffer, &font_roboto20, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_SECOND);
+                (void)chip_draw_icon(WIDGET_SAFE, CALL_Y + CALL_H + CHIPS_GAP,
+                                     (s.private_call ? ICONS_CONTACT : ICONS_TALKGROUP), buffer, &font_roboto17,
+                                     (tx ? THEME_COLOUR_TX : THEME_COLOUR_RX), true);
             }
             break;
         default:
             if (s.pocsag) {
-                draw_text(FB_WIDTH / 2, CALL_Y, "<POCSAG>", &font_roboto20, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_SECOND);
+                draw_idle("<POCSAG>");
             } else if (s.ip[0]) {
-                draw_text(FB_WIDTH / 2, CALL_Y, s.ip, &font_roboto20, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_SECOND);
+                draw_idle(s.ip);
             }
             break;
     }
 
     if (s.show != HOTSPOT_SHOW_WAITING) {
-        format_frequency(buffer, sizeof(buffer), tx ? 'T' : 'R', tx ? s.tx_freq : s.rx_freq);
-        draw_text(FB_WIDTH / 2, FREQ_Y, buffer, &font_roboto20, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
-        if (s.power_level >= 0) {
-            draw_text(FB_WIDTH / 2, POWER_Y, bottom_bar_power_label(s.power_level), &font_roboto17, FONT_ALIGN_CENTER,
-                      THEME_COLOUR_TEXT_LABEL);
-        }
+        draw_frequency(tx, tx ? s.tx_freq : s.rx_freq);
     }
 }
 

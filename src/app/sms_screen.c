@@ -64,6 +64,9 @@
 
 #define BODY_TOP    LIST_VIEW_TOP
 #define BODY_BOTTOM WIDGET_BOTTOM_BAR_TOP
+#define READ_TEXT_Y (BODY_TOP + WIDGET_CHIP_HEIGHT + 9) // reading: the text under the chips and their separator
+#define TEXT_W      (FB_WIDTH - (2 * WIDGET_SAFE))      // writing: the text plain between the safe margins
+#define UNDERLINE_H 2                                   // writing: the accent line under the text while it has focus
 #define LINES_MAX   48          // wrapped lines of a message kept
 #define ENTRY_MAX   255         // octets typed (text_entry.c)
 
@@ -269,8 +272,8 @@ static void box_draw(void)
     int count = sms_count(box);
     char position[16], who[48], when[16], sub[64];
     snprintf(position, sizeof(position), "%d/%d", (int)(sel + 1), count);
-    list_view_draw_title(text((box == SMS_INBOX) ? TEXT_SMS_INBOX : TEXT_SMS_OUTBOX), (count > 0) ? position : NULL);
-    bottom_bar_draw_soft_keys(text((sk2_held && (count > 0)) ? TEXT_UI_DELETE : TEXT_SMS_READ), text(TEXT_UI_BACK));
+    bars_draw_title(text((box == SMS_INBOX) ? TEXT_SMS_INBOX : TEXT_SMS_OUTBOX), (count > 0) ? position : NULL);
+    bars_draw_keys(text((sk2_held && (count > 0)) ? TEXT_UI_DELETE : TEXT_SMS_READ), text(TEXT_UI_BACK));
     if (count == 0) {
         list_view_row_t row = {.icon = ICONS_COUNT, .name = text(TEXT_LIST_EMPTY), .dimmed = true};
         list_view_draw_row(0, &row);
@@ -332,7 +335,7 @@ static const font_t *body_font(void)
 
 static int read_rows(void)
 {
-    return (BODY_BOTTOM - BODY_TOP - 28) / body_font()->line_height;
+    return (BODY_BOTTOM - READ_TEXT_Y) / body_font()->line_height;
 }
 
 static void read_enter(void *arg)
@@ -351,7 +354,7 @@ static void read_enter(void *arg)
     if (read_box == SMS_INBOX) {
         sms_mark_read(read_index);
     }
-    lines = wrap(msg.text, body_font(), FB_WIDTH - (2 * WIDGET_MARGIN), line_start, line_len, LINES_MAX);
+    lines = wrap(msg.text, body_font(), FB_WIDTH - (2 * WIDGET_SAFE), line_start, line_len, LINES_MAX);
 }
 
 static bool read_handle(const ui_event_t *ev)
@@ -408,38 +411,56 @@ static bool read_handle(const ui_event_t *ev)
     return false;
 }
 
+// A chip on the reading's chip row when it fits before limit; the x after it
+static int32_t read_chip(int32_t x, int32_t limit, icons_id_t icon, const char *t, theme_colour_t colour, bool strong)
+{
+    if ((x + chip_width(icon, t, &font_roboto17)) > limit) {
+        return x;
+    }
+    return chip_draw_icon(x, BODY_TOP, icon, t, &font_roboto17, colour, strong);
+}
+
 static void read_draw(void)
 {
-    char who[48], info[64], when[16];
+    char who[48], call[32], when[16];
     peer_of(read_box, &msg, who, sizeof(who));
-    list_view_draw_title(who, NULL);
+    bars_draw_title(who, NULL);
     text_id_t left = (read_box == SMS_OUTBOX) ? TEXT_SMS_RESEND : TEXT_SMS_REPLY;
 
-    bottom_bar_draw_soft_keys(text(sk2_held ? TEXT_UI_DELETE : left), text(TEXT_UI_BACK));
+    bars_draw_keys(text(sk2_held ? TEXT_UI_DELETE : left), text(TEXT_UI_BACK));
     if (!lines && !msg.text[0]) {
         return;
     }
+    // The chips: the mode, the call (DMR: the talk group or the radio), the outbox's state (failed in the warning
+    // colour); when on the right of their row
+    int32_t limit = FB_WIDTH - WIDGET_SAFE;
+    int32_t x = WIDGET_SAFE;
+
     ago(msg.time, when, sizeof(when));
-    if (msg.mode == SMS_MODE_M17) {
-        snprintf(info, sizeof(info), "M17  %s", when);
-    } else {
+    if (when[0]) {
+        draw_text(limit, BODY_TOP + ((WIDGET_CHIP_HEIGHT - font_roboto17.line_height) / 2), when, &font_roboto17,
+                  FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
+        limit -= font_text_width(&font_roboto17, when) + 8;
+    }
+    x = read_chip(x, limit, ICONS_COUNT, (msg.mode == SMS_MODE_M17) ? "M17" : "DMR", THEME_COLOUR_ACCENT, true);
+    if (msg.mode != SMS_MODE_M17) {
         uint32_t id = (read_box == SMS_INBOX) ? msg.src : msg.dst;
-        snprintf(info, sizeof(info), "DMR  %s %lu  %s", msg.group ? text(TEXT_TG) : text(TEXT_PRIVATE_CALL),
-                 (unsigned long)(msg.group ? msg.dst : id), when);
+        snprintf(call, sizeof(call), "%s %lu", msg.group ? text(TEXT_TG) : text(TEXT_PRIVATE_CALL),
+                 (unsigned long)(msg.group ? msg.dst : id));
+        x = read_chip(x, limit, msg.group ? ICONS_TALKGROUP : ICONS_CONTACT, call, THEME_COLOUR_TEXT_DIM, false);
     }
     if (read_box == SMS_OUTBOX) {
-        size_t n = strlen(info);
-        snprintf(&info[n], sizeof(info) - n, "  %s", text(status_text[msg.status & 3]));
+        bool failed = (status_text[msg.status & 3] == TEXT_SMS_FAILED);
+        (void)read_chip(x, limit, ICONS_COUNT, text(status_text[msg.status & 3]),
+                        failed ? THEME_COLOUR_WARNING : THEME_COLOUR_TEXT_DIM, failed);
     }
-    draw_text_fitted(WIDGET_MARGIN, BODY_TOP + 2, info, &font_roboto14, FB_WIDTH - (2 * WIDGET_MARGIN),
-                     THEME_COLOUR_TEXT_LABEL);
-    fb_fill(WIDGET_MARGIN, BODY_TOP + 24, FB_WIDTH - WIDGET_MARGIN, BODY_TOP + 25, theme_colour(THEME_COLOUR_LINE));
-    int32_t y = BODY_TOP + 28;
+    separator_draw(WIDGET_SAFE, BODY_TOP + WIDGET_CHIP_HEIGHT + 4, FB_WIDTH - (2 * WIDGET_SAFE));
+    int32_t y = READ_TEXT_Y;
     for (int i = read_first; (i < lines) && (i < (read_first + read_rows())); i++) {
         char line[SMS_TEXT_MAX + 1];
         memcpy(line, &msg.text[line_start[i]], line_len[i]);
         line[line_len[i]] = 0;
-        draw_text(WIDGET_MARGIN, y, line, body_font(), FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+        draw_text(WIDGET_SAFE, y, line, body_font(), FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
         y += body_font()->line_height;
     }
 }
@@ -582,8 +603,8 @@ static void compose_draw(void)
     char title[24], to[48];
     int units = dmr_sms_units(compose.text);
     snprintf(title, sizeof(title), "%d/%d", units, SMS_CHARS);
-    list_view_draw_title(text(TEXT_SMS_COMPOSE), title);
-    bottom_bar_draw_soft_keys(text(TEXT_SMS_SEND), text(TEXT_UI_BACK));
+    bars_draw_title(text(TEXT_SMS_COMPOSE), title);
+    bars_draw_keys(text(TEXT_SMS_SEND), text(TEXT_UI_BACK));
     // the To row
     if (compose_dmr) {
         snprintf(to, sizeof(to), "%s %s", text(compose.group ? TEXT_TG : TEXT_PRIVATE_CALL), to_text);
@@ -599,7 +620,7 @@ static void compose_draw(void)
     static char shown[ENTRY_MAX + 2];
     size_t pos = focus ? entry_text.pos : strlen(compose.text);
     snprintf(shown, sizeof(shown), "%.*s%s%s", (int)pos, compose.text, focus ? "|" : "", &compose.text[pos]);
-    int n = wrap(shown, body_font(), FB_WIDTH - (2 * WIDGET_MARGIN) - 8, line_start, line_len, LINES_MAX);
+    int n = wrap(shown, body_font(), TEXT_W, line_start, line_len, LINES_MAX);
     int32_t top = LIST_VIEW_TOP + LIST_VIEW_ROW_HEIGHT + 6, bottom = BODY_BOTTOM - 22;
     int rows = (bottom - top - 8) / body_font()->line_height;
     int cursor_line = 0;
@@ -609,21 +630,23 @@ static void compose_draw(void)
         }
     }
     int first = (cursor_line >= rows) ? (cursor_line - rows + 1) : 0;
-    theme_colour_t frame = focus ? THEME_COLOUR_ACCENT : THEME_COLOUR_LINE;
-    draw_hline(WIDGET_MARGIN - 4, top, FB_WIDTH - (2 * WIDGET_MARGIN) + 8, frame);
-    draw_hline(WIDGET_MARGIN - 4, bottom, FB_WIDTH - (2 * WIDGET_MARGIN) + 8, frame);
-    draw_fill_rect(WIDGET_MARGIN - 4, top, 1, bottom - top, frame);
-    draw_fill_rect(FB_WIDTH - WIDGET_MARGIN + 3, top, 1, bottom - top + 1, frame);
+    // The text plain, an accent line under its room while the keys type in it, else a faint separator (the text where
+    // it is either way: no new wrap)
+    if (focus != 0) {
+        draw_fill_rect(WIDGET_SAFE, bottom - UNDERLINE_H, TEXT_W, UNDERLINE_H, THEME_COLOUR_ACCENT);
+    } else {
+        separator_draw(WIDGET_SAFE, bottom - 1, TEXT_W);
+    }
     int32_t y = top + 4;
     for (int i = first; (i < n) && (i < (first + rows)); i++) {
         char line[ENTRY_MAX + 2];
         memcpy(line, &shown[line_start[i]], line_len[i]);
         line[line_len[i]] = 0;
-        draw_text(WIDGET_MARGIN, y, line, body_font(), FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+        draw_text(WIDGET_SAFE, y, line, body_font(), FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
         y += body_font()->line_height;
     }
-    draw_text_fitted(WIDGET_MARGIN, bottom + 2, text(TEXT_SMS_HINT_KEYS), &font_roboto14,
-                     FB_WIDTH - (2 * WIDGET_MARGIN), THEME_COLOUR_TEXT_LABEL);
+    draw_text_fitted(WIDGET_SAFE, bottom + 2, text(TEXT_SMS_HINT_KEYS), &font_roboto14, TEXT_W,
+                     THEME_COLOUR_TEXT_LABEL);
 }
 
 static const ui_screen_t compose_screen = {

@@ -44,7 +44,7 @@ const theme_t theme_clear_sky = {
         0x223244, // labels
         0x0A1724, // second text
         0x0A1724, // text
-        0xD9560F, // accent
+        0x007AFF, // accent: the usual system blue
         0x009E4A, // receive
         0xE0102E, // transmit
         0xC27B00, // warning

@@ -46,6 +46,10 @@ extern const font_t font_roboto17_bold; // status bar, mode chip
 extern const font_t font_roboto20;      // talk group, tone
 extern const font_t font_roboto24_bold; // channel name in a dual watch path
 extern const font_t font_roboto32_bold; // channel name
-extern const font_t font_roboto42_bold; // the VFO's frequency (digits and the dot only)
+// The large frequencies (freq_text.c): the digits and the dot only
+extern const font_t font_saira40_semibold;
+extern const font_t font_saira22_semibold; // the last digits, small
+extern const font_t font_saira30_semibold; // the channel screen's
+extern const font_t font_saira17_semibold;
 
 #endif /* DM32_FONTS_H */

@@ -13,6 +13,10 @@
  * 3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote
  *    products derived from this software without specific prior written permission.
  *
+ * 4. Use of this source code or binary releases for commercial purposes is strictly forbidden without the written
+ *    permission of the copyright holder. This includes, without limitation, incorporation in a commercial product or
+ *    incorporation into a product or project which allows commercial use.
+ *
  * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
  * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
  * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
@@ -22,12 +26,31 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifndef DM32_TEST_LINK_H
-#define DM32_TEST_LINK_H
+#ifndef DM32_FRAME_VALUES_H
+#define DM32_FRAME_VALUES_H
 
-#include <stdint.h>
+// The live values the screens draw from (the signal, the call shown), read once per frame: the UI draws the screen
+// once per strip of the display (ui.c, framebuffer.h), and a value that changed between two strips would show half
+// old, half new (the S meter crosses a strip's edge, a call starting mid frame gave half a call panel). The first read
+// in a frame takes the live value, the others that frame get the same.
 
-// The test interface's cable commands ('D' 'k' key, 'D' 'q' state; test_link.c): the reply length, 0 for another one
-uint32_t test_link_command(volatile uint8_t *request, volatile uint8_t *reply, uint32_t reply_size);
+#include <stdbool.h>
+#include "dmr.h"
+#include "p25_radio.h"
+#include "nxdn_radio.h"
+#include "m17_radio.h"
+#include "ysf_radio.h"
+#include "dstar_radio.h"
+
+int frame_signal_dbm(void); // radio_signal_dbm()
+bool frame_receiving(void); // radio_is_receiving()
+bool frame_dmr_call(dmr_call_t *out);
+bool frame_p25_call(p25_call_t *out);
+bool frame_nxdn_call(nxdn_call_t *out);
+bool frame_m17_call(m17_call_t *out);
+bool frame_ysf_call(ysf_call_t *out);
+bool frame_dstar_call(dstar_call_t *out);
+// Seconds since the call shown was found (by one of the above, after none): the call panel's time
+uint32_t frame_call_seconds(void);
 
 #endif

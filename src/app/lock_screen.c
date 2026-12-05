@@ -76,7 +76,7 @@ static bool lock_screen_stays(void)
 // status bar's padlock now does): locked and how to unlock, the PTT locked, or unlocked
 static void show(void)
 {
-    status_bar_set_locked(keypad_locked);
+    bars_set_locked(keypad_locked);
     if (!lock_screen_stays()) {
         if (keypad_locked) {
             ui_notify(TEXT_LOCKED, TEXT_UI_UNLOCK_HINT, UI_NOTICE_LOCK, NOTICE_MS);
@@ -125,7 +125,7 @@ const ui_screen_t *lock_screen_start(void)
         keypad_locked = true;
         ptt_locked = true;
         security_set_locked(true);
-        status_bar_set_locked(true);
+        bars_set_locked(true);
         return &lock_page;
     }
     return NULL;
@@ -235,14 +235,14 @@ static void page_draw(void)
         lock_screen_draw();
         return;
     }
-    list_view_draw_title(text(TEXT_KEYPAD), NULL);
+    bars_draw_title(text(TEXT_KEYPAD), NULL);
     if (!locked) {
         list_view_draw_text(text(TEXT_UNLOCKED), NULL, THEME_COLOUR_RX);
     } else {
         list_view_draw_text(text(TEXT_LOCKED), (keypad_locked ? text(TEXT_UI_UNLOCK_HINT) : text(TEXT_PTT)),
                             THEME_COLOUR_WARNING);
     }
-    bottom_bar_draw_soft_keys(NULL, NULL);
+    bars_draw_keys(NULL, NULL);
 }
 
 static const ui_screen_t lock_page = {

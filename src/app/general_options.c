@@ -217,7 +217,7 @@ static void apo_with_rf_format(char *buffer, size_t size)
     if (settings.apo == 0) {
         snprintf(buffer, size, "%s", text(TEXT_N_A));
     } else {
-        snprintf(buffer, size, "%s", text((settings.bitfield_options & SETTINGS_BIT_APO_WITH_RF) ? TEXT_YES : TEXT_NO));
+        snprintf(buffer, size, "%s", text((settings.bitfield_options & SETTINGS_BIT_APO_WITH_RF) ? TEXT_ON : TEXT_OFF));
     }
 }
 
@@ -233,6 +233,7 @@ static void apo_with_rf_change(int direction, uint8_t modifiers)
 static const ui_custom_t apo_with_rf = {
     .format = apo_with_rf_format,
     .change = apo_with_rf_change,
+    .is_bool = true,
 };
 
 /* Satellite: manual / auto */
@@ -346,6 +347,7 @@ static void menu_places_change(int direction, uint8_t modifiers)
 static const ui_custom_t menu_places = {
     .format = menu_places_format,
     .change = menu_places_change,
+    .is_bool = true,
 };
 
 /* The power-on PIN, the lock PIN (security.h): turning one on without a PIN asks for one first */
@@ -378,6 +380,7 @@ static void boot_pin_change(int direction, uint8_t modifiers)
 static const ui_custom_t boot_pin = {
     .format = boot_pin_format,
     .change = boot_pin_change,
+    .is_bool = true,
 };
 
 static void lock_pin_format(char *buffer, size_t size)
@@ -394,6 +397,7 @@ static void lock_pin_change(int direction, uint8_t modifiers)
 static const ui_custom_t lock_pin = {
     .format = lock_pin_format,
     .change = lock_pin_change,
+    .is_bool = true,
 };
 
 static void change_pin_format(char *buffer, size_t size)

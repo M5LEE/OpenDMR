@@ -24,14 +24,12 @@ def main():
     radio = dm32dbg.Radio('COM6')
 
     def call(name, *args):
-        a = list(args) + [0] * (4 - len(args))
-        return struct.unpack('>I', radio.debug(b'x', struct.pack('>IIIII', sym[name], *a), 6)[2:6])[0]
+        return radio.call(sym[name], args)
 
     def rssi():
         vals = []
         for _ in range(5):
-            r = radio.debug(b'Y', bytes([0x0B]), 5)
-            vals.append(((r[3] << 8) | r[4]) >> 9)
+            vals.append(radio.fm_read(0x0B) >> 9)
             time.sleep(0.05)
         return sum(vals) / len(vals)
 

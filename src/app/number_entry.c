@@ -59,11 +59,17 @@
 #include "extra_options.h"
 
 #define DIGITS     CODEPLUG_CONTACT_ID_DIGITS
-#define LABEL_Y    44
-#define DIGITS_Y   70
-#define HINT_Y     126
-#define LINE_Y     160
 #define NAME_SIZE  48
+// Layout: what is typed plain on the background, its name small above it and an accent underline under it (the field
+// being typed), a hint under that, then a line of more
+#define FIELD_Y     (HEADER_LINE_Y + 6)
+#define FIELD_H     68
+#define UNDERLINE_H 2
+#define DIGITS_Y    (FIELD_Y + 10) // roboto44's line top: the digits' ink rows 20 - 51 of the field, the cursor under
+#define DTMF_Y      (FIELD_Y + 21) // roboto32's: the DTMF code on the digits' baseline
+#define CURSOR_H    4              // the DTMF code's cursor, as digit_entry_draw()'s
+#define HINT_Y      (FIELD_Y + FIELD_H + 8)
+#define LINE_Y     156
 
 enum {
     ENTRY_TG,
@@ -411,7 +417,7 @@ static void draw_contacts(void)
     char position[24];
 
     snprintf(position, sizeof(position), "%d/%d", entry.contact + 1, count);
-    list_view_draw_title(text(TEXT_UI_SELECT_CONTACT), position);
+    bars_draw_title(text(TEXT_UI_SELECT_CONTACT), position);
     for (int row = 0; row < LIST_VIEW_ROWS; row++) {
         int at = list_row_index(row, entry.contact, count);
         char name[NAME_SIZE];
@@ -436,79 +442,91 @@ static void draw_contacts(void)
         }
         list_view_draw_row(row, &data);
     }
-    bottom_bar_draw_soft_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
+    bars_draw_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
 }
 
+// The field of what is typed: its name small above the value on the left; corner: a note on the right (what # does),
+// NULL: none; the accent underline under the value between the safe margins
+static void draw_field(const char *label, const char *corner)
+{
+    draw_text(WIDGET_SAFE, FIELD_Y + 3, label, &font_roboto12_bold, FONT_ALIGN_LEFT, THEME_COLOUR_ACCENT);
+    if (corner != NULL) {
+        draw_text(FB_WIDTH - WIDGET_SAFE, FIELD_Y + 3, corner, &font_roboto12, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
+    }
+    draw_fill_rect(WIDGET_SAFE, FIELD_Y + FIELD_H - UNDERLINE_H, FB_WIDTH - (2 * WIDGET_SAFE), UNDERLINE_H,
+                   THEME_COLOUR_ACCENT);
+}
+
+// The line under the hint: a separator, then a text
+static void draw_note(const char *note)
+{
+    separator_draw(WIDGET_SAFE, LINE_Y, FB_WIDTH - (2 * WIDGET_SAFE));
+    draw_text(WIDGET_SAFE, LINE_Y + 10, note, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
+}
+
+// The status bar stays on top: the entry is opened from the home screen, as the main firmware's
 static void draw(void)
 {
     static const text_id_t labels[ENTRY_OWN_ID + 1] = {TEXT_TG_ENTRY, TEXT_PC_ENTRY, TEXT_ALL_CALL, TEXT_CONTACT,
                                                        TEXT_USER_DMR_ID};
-    status_bar_data_t status = {0};
+    bars_status_t status = {0};
     digit_entry_t shown = {.max = DIGITS};
     char buffer[NAME_SIZE + 16];
-    int32_t x = WIDGET_MARGIN;
 
     if (entry.type == ENTRY_CONTACT) {
         draw_contacts();
         return;
     }
-    status_bar_draw(&status);
+    bars_draw_status(&status);
     if ((entry.type == ENTRY_DTMF) || (entry.type == ENTRY_DTMF_ROOM)) {
         int32_t end;
         int limit = (entry.type == ENTRY_DTMF_ROOM) ? (1 + YSF_ROOM_DIGITS) : CODEPLUG_DTMF_CODE_LENGTH;
 
-        draw_text(x, LABEL_Y, text(TEXT_DTMF_ENTRY), &font_roboto17_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
-        end = font_draw_text(x, DIGITS_Y, entry.digits, &font_roboto32_bold, FONT_ALIGN_LEFT,
+        draw_field(text(TEXT_DTMF_ENTRY), NULL);
+        end = font_draw_text(WIDGET_SAFE, DTMF_Y, entry.digits, &font_roboto32_bold, FONT_ALIGN_LEFT,
                              theme_colour(THEME_COLOUR_TEXT));
-        if (entry.length < limit) {
-            draw_fill_rect(end, DIGITS_Y + font_roboto32_bold.line_height - 2, 16, 3, THEME_COLOUR_ACCENT); // the cursor
+        if (entry.length < limit) { // the cursor where the next one goes, under the line as the digits' entries
+            draw_fill_rect(end, DTMF_Y + font_roboto32_bold.line_height - 2, 16, CURSOR_H, THEME_COLOUR_ACCENT);
         }
         if (entry.type == ENTRY_DTMF_ROOM) {
-            draw_text(x, HINT_Y, "YSF: # + 5 digits -> hotspot room", &font_roboto17, FONT_ALIGN_LEFT,
+            draw_text(WIDGET_SAFE, HINT_Y, "YSF: # + 5 digits -> hotspot room", &font_roboto17, FONT_ALIGN_LEFT,
                       THEME_COLOUR_TEXT_LABEL);
         }
-        bottom_bar_draw_soft_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
+        bars_draw_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
         return;
     }
     if (entry.type == ENTRY_DGID) {
         shown.max = DGID_DIGITS;
-        draw_text(x, LABEL_Y, "DG-ID", &font_roboto17_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+        draw_field("DG-ID", NULL);
         memcpy(shown.digits, entry.digits, DGID_DIGITS);
         shown.count = (uint8_t)entry.length;
-        digit_entry_draw(&shown, x, DIGITS_Y);
+        digit_entry_draw(&shown, WIDGET_SAFE, DIGITS_Y);
         snprintf(buffer, sizeof(buffer), "%s: %u   (0 - %u)", text(TEXT_UI_NOW), (unsigned)dgid_current,
                  (unsigned)CODEPLUG_YSF_DGID_MAX);
-        draw_text(x, HINT_Y, buffer, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-        draw_hline(x, LINE_Y, FB_WIDTH - (2 * WIDGET_MARGIN), THEME_COLOUR_LINE);
-        draw_text(x, LINE_Y + 10, text(TEXT_UI_UP_DOWN_STEP), &font_roboto17, FONT_ALIGN_LEFT,
-                  THEME_COLOUR_TEXT_SECOND);
-        bottom_bar_draw_soft_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
+        draw_text(WIDGET_SAFE, HINT_Y, buffer, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
+        draw_note(text(TEXT_UI_UP_DOWN_STEP));
+        bars_draw_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
         return;
     }
     text_id_t label = entry.nxdn ? TEXT_NXDN_ID
                                  : ((entry.type == ENTRY_GATEWAY) ? TEXT_APRS_GATEWAY : labels[entry.type]);
 
-    draw_text(x, LABEL_Y, text(label), &font_roboto17_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
-    if (!entry.own_only) {
-        draw_text(FB_WIDTH - WIDGET_MARGIN, LABEL_Y, text(TEXT_UI_HASH_TYPE), &font_roboto17, FONT_ALIGN_RIGHT,
-                  THEME_COLOUR_TEXT_LABEL);
-    }
+    draw_field(text(label), (entry.own_only ? NULL : text(TEXT_UI_HASH_TYPE)));
     memcpy(shown.digits, entry.digits, DIGITS);
     shown.count = (uint8_t)entry.length;
-    digit_entry_draw(&shown, x, DIGITS_Y);
+    digit_entry_draw(&shown, WIDGET_SAFE, DIGITS_Y);
 
     if ((entry.type == ENTRY_OWN_ID) || (entry.type == ENTRY_GATEWAY)) {
         snprintf(buffer, sizeof(buffer), "%s: %lu", text(TEXT_UI_NOW),
                  (unsigned long)(entry.gateway ? extra_options_aprs_dmr_gateway()
                                                : (entry.nxdn ? nxdn_id_get() : codeplug_get_dmr_id())));
-        draw_text(x, HINT_Y, buffer, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-        draw_hline(x, LINE_Y, FB_WIDTH - (2 * WIDGET_MARGIN), THEME_COLOUR_LINE);
-        draw_text(x, LINE_Y + 10, text(TEXT_UI_OK_SAVE_ID), &font_roboto17, FONT_ALIGN_LEFT,
-                  THEME_COLOUR_TEXT_SECOND);
+        draw_text(WIDGET_SAFE, HINT_Y, buffer, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
+        draw_note(text(TEXT_UI_OK_SAVE_ID));
     } else if (entry.type != ENTRY_ALL) {
-        draw_text(x, HINT_Y, text(TEXT_UI_UP_DOWN_STEP), &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
+        draw_text(WIDGET_SAFE, HINT_Y, text(TEXT_UI_UP_DOWN_STEP), &font_roboto17, FONT_ALIGN_LEFT,
+                  THEME_COLOUR_TEXT_LABEL);
 
-        // The name of the number when it is a contact of the codeplug
+        // The number's contact when the codeplug has it: a chip of the number, the name after it
         bool pc = (entry.type == ENTRY_PC);
         uint32_t id = (uint32_t)strtoul(entry.digits, NULL, 10);
         int index = (entry.length > 0) ? codeplug_contact_find(id, (pc ? CODEPLUG_CALL_PRIVATE : CODEPLUG_CALL_GROUP), 0)
@@ -516,18 +534,18 @@ static void draw(void)
 
         if ((index != 0) && codeplug_get_contact(index, &contact)) {
             char name[NAME_SIZE];
-            int32_t lx;
+            int32_t x;
 
-            draw_hline(x, LINE_Y, FB_WIDTH - (2 * WIDGET_MARGIN), THEME_COLOUR_LINE);
+            separator_draw(WIDGET_SAFE, LINE_Y, FB_WIDTH - (2 * WIDGET_SAFE));
             snprintf(buffer, sizeof(buffer), "%s %lu", text(pc ? TEXT_PC : TEXT_TG), (unsigned long)id);
-            lx = x + icons_draw(x, LINE_Y + 15, (pc ? ICONS_CONTACT : ICONS_TALKGROUP), THEME_COLOUR_TEXT_LABEL) + 8;
-            lx = font_draw_text(lx, LINE_Y + 10, buffer, &font_roboto20, FONT_ALIGN_LEFT,
-                                theme_colour(THEME_COLOUR_TEXT)) + 10;
+            x = chip_draw_icon(WIDGET_SAFE, LINE_Y + 10, (pc ? ICONS_CONTACT : ICONS_TALKGROUP), buffer,
+                               &font_roboto17, THEME_COLOUR_ACCENT, true);
             codeplug_text_name(contact.name, CODEPLUG_NAME_LENGTH, name, sizeof(name));
-            draw_text(lx, LINE_Y + 12, name, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
+            draw_text_fitted(x, LINE_Y + 10 + ((WIDGET_CHIP_HEIGHT - font_roboto17.line_height) / 2), name,
+                             &font_roboto17, FB_WIDTH - WIDGET_SAFE - x, THEME_COLOUR_TEXT_LABEL);
         }
     }
-    bottom_bar_draw_soft_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
+    bars_draw_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
 }
 
 const ui_screen_t number_entry_screen = {

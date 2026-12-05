@@ -49,16 +49,29 @@
 #include "tx_screen.h"
 #include "aprs.h"
 
-// Layout of the main firmware's transmit panel
-#define LABEL_Y       42
-#define TITLE_Y       62
-#define DETAIL_Y      102
-#define SEPARATOR_Y   134
-#define TIMER_Y       140
-#define TIMER_LABEL_Y 192
-#define TIMER_BAR_Y   220
-#define TIMER_BAR_H   10
-#define WARNING_S     10 // the last seconds before the timeout: in the warning colour
+// The card style (widgets.h), as the caller's card (qso_panel.c) but for the transmission: the label on the header
+// line, a card with the transmit colour's edge (the title large, the frequency under it), a chip under it (the TG or
+// contact, or the NAC / RAN / CAN / DG-ID), then the timer and its bar
+#define CARD_Y        60
+#define CARD_H        80
+#define IN_X          (WIDGET_SAFE + 10) // text on a plain card (colour edges: the frequency cards only)
+#define IN_RIGHT      (FB_WIDTH - WIDGET_SAFE - 8)
+#define TITLE_TOP     4  // the title's room in the card, from its top
+#define TITLE_H       40
+#define FREQ_BASELINE 72 // the frequency's baseline in the card
+#define CHIPS_GAP     8  // under the card
+#define TIMER_Y       180
+#define TIMER_BAR_Y   240
+#define TIMER_BAR_H   8
+// The refused page, no cards: the reason large in the warning (or transmit) colour, the hint under it, a separator,
+// then what was to be transmitted (the title, the frequency)
+#define REFUSED_RIGHT      (FB_WIDTH - WIDGET_SAFE)
+#define REASON_Y           60
+#define HINT_Y             104
+#define REFUSED_LINE_Y     138
+#define WHAT_Y             148
+#define WHAT_FREQ_BASELINE 60 // from WHAT_Y
+#define WARNING_S          10 // the last seconds before the timeout: in the warning colour
 #define TOT_UNIT_S    15 // codeplug tot: 15 s units, 0: none
 #define TOT_BEEP_S    5  // the timeout warning: a beep each 5 s of the last tx_timeout_beep_x5_secs x 5 s
 
@@ -441,31 +454,44 @@ static void leave(void)
 
 static void draw_bottom(void)
 {
-    bottom_bar_data_t bottom = {0};
+    bars_mode_t bottom = {0};
     int power = (tx.channel.libre_dmr_power != 0) ? (tx.channel.libre_dmr_power - 1) : settings.tx_power_level;
 
     bottom.mode = codeplug_mode_name(tx.channel.mode);
-    bottom.item1 = bottom_bar_power_label(power);
+    bottom.item1 = bars_power_label(power);
     bottom.item2 = (tx.channel.mode == CODEPLUG_MODE_NXDN) ? "6.25K" : ((tx.channel.flag4 & FLAG4_WIDE) ? "25K" : "12.5K");
-    bottom_bar_draw(&bottom);
+    bars_draw_mode(&bottom);
 }
 
-static void format_frequency(uint32_t frequency, char *out, size_t size)
+// The title (or the reason) in a line's room from x to right: 32 px bold, 24 px when it doesn't fit, else cut
+static void draw_title(int32_t x, int32_t right, int32_t y, const char *title, theme_colour_t colour)
 {
-    snprintf(out, size, "%lu.%04lu MHz", (unsigned long)(frequency / 100000),
-             (unsigned long)((frequency % 100000) / 10));
+    static const font_t *const fonts[] = {&font_roboto32_bold, &font_roboto24_bold};
+
+    layout_text(title, fonts, 2, x, y, right - x, TITLE_H, colour);
 }
 
-// "Can't transmit" / "TX timeout" (uiTxScreen.c drawTxRefused())
+// The transmit frequency in the channel screen's style from x, "MHz" on its baseline right aligned at right
+static void draw_frequency(int32_t x, int32_t right, int32_t baseline, theme_colour_t colour)
+{
+    const freq_style_t *style = &FREQ_STYLE_CHANNEL;
+    char buffer[16];
+
+    digit_entry_format_frequency(tx.channel.tx_freq, buffer, sizeof(buffer));
+    (void)freq_text_draw(x, baseline - style->large->ascent, buffer, style, colour);
+    draw_text(right, baseline - font_roboto12.ascent, "MHz", &font_roboto12, FONT_ALIGN_RIGHT,
+              THEME_COLOUR_TEXT_DIM);
+}
+
+// "Can't transmit" / "TX timeout" (uiTxScreen.c drawTxRefused()): the status bar and the reason in the warning colour
+// for a timeout, else in the transmit colour
 static void draw_refused(void)
 {
-    const int32_t x = WIDGET_MARGIN;
     bool timeout = (tx.state == TX_TIMEOUT);
     theme_colour_t colour = timeout ? THEME_COLOUR_WARNING : THEME_COLOUR_TX;
-    status_bar_data_t bar = {.state = STATUS_BAR_IDLE};
+    bars_status_t bar = {.state = timeout ? BARS_WARNING : BARS_TRANSMITTING};
     const char *hint = NULL;
     char big[40];
-    char buffer[40];
 
     if (tx.state == TX_NO_REPEATER) {
         snprintf(big, sizeof(big), "%s", text(TEXT_UI_NO_REPEATER));
@@ -489,53 +515,62 @@ static void draw_refused(void)
         hint = text(TEXT_UI_OUT_OF_BAND_HINT);
     }
 
-    status_bar_draw(&bar);
-    draw_fill_rect(0, WIDGET_STATUS_BAR_HEIGHT, FB_WIDTH, 2, colour);
-    icons_draw(x, 45, ICONS_INFO, colour);
-    draw_text(x + 28, 44, text(timeout ? TEXT_UI_TX_TIMEOUT : TEXT_UI_TX_REFUSED), &font_roboto17, FONT_ALIGN_LEFT,
-              colour);
-    draw_text(x, 68, big, &font_roboto32_bold, FONT_ALIGN_LEFT, colour);
+    bars_draw_status(&bar);
+    header_line_draw(HEADER_LINE_Y, text(timeout ? TEXT_UI_TX_TIMEOUT : TEXT_UI_TX_REFUSED), NULL);
+
+    // The reason large in its colour, the hint under it
+    draw_title(WIDGET_SAFE, REFUSED_RIGHT, REASON_Y, big, colour);
     if (hint) {
-        draw_text(x, 112, hint, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
+        draw_text_fitted(WIDGET_SAFE, HINT_Y, hint, &font_roboto17, REFUSED_RIGHT - WIDGET_SAFE,
+                         THEME_COLOUR_TEXT_LABEL);
     }
-    draw_hline(x, 146, FB_WIDTH - (2 * WIDGET_MARGIN), THEME_COLOUR_LINE);
-    draw_text(x, 156, tx.title, &font_roboto22, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
-    format_frequency(tx.channel.tx_freq, buffer, sizeof(buffer));
-    draw_text(x, 188, buffer, &font_roboto20, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
+    separator_draw(WIDGET_SAFE, REFUSED_LINE_Y, REFUSED_RIGHT - WIDGET_SAFE);
+
+    // What was to be transmitted: the title, the frequency
+    draw_text_fitted(WIDGET_SAFE, WHAT_Y, tx.title, &font_roboto22, REFUSED_RIGHT - WIDGET_SAFE, THEME_COLOUR_TEXT);
+    draw_frequency(WIDGET_SAFE, REFUSED_RIGHT, WHAT_Y + WHAT_FREQ_BASELINE, THEME_COLOUR_TEXT_SECOND);
     draw_bottom();
 }
 
-// The time left of the timeout (with its bar), or the time elapsed without one
+// The time left of the timeout (with its bar), or the time elapsed without one: the time large on the left, what it
+// is on the right on its baseline
 static void draw_timer(void)
 {
-    const int32_t x = WIDGET_MARGIN;
-    const int32_t width = FB_WIDTH - (2 * WIDGET_MARGIN);
     uint32_t tot = tx.channel.tot * TOT_UNIT_S;
     uint32_t elapsed = (tx.state == TX_ON) ? elapsed_s() : 0;
     uint32_t seconds = (tot > 0) ? ((elapsed < tot) ? (tot - elapsed) : 0) : elapsed;
     bool warning = (tot > 0) && (seconds <= WARNING_S);
+    int32_t label_y = TIMER_Y + font_roboto44_bold.ascent - font_roboto17.ascent;
     char buffer[32];
 
     snprintf(buffer, sizeof(buffer), "%lu:%02lu", (unsigned long)(seconds / 60), (unsigned long)(seconds % 60));
-    draw_text(FB_WIDTH / 2, TIMER_Y, buffer, &font_roboto44_bold, FONT_ALIGN_CENTER,
+    draw_text(WIDGET_SAFE, TIMER_Y, buffer, &font_roboto44_bold, FONT_ALIGN_LEFT,
               warning ? THEME_COLOUR_WARNING : THEME_COLOUR_TEXT);
     if (tot > 0) {
         snprintf(buffer, sizeof(buffer), "%s %lu:%02lu", text(TEXT_UI_TIME_LEFT_OF), (unsigned long)(tot / 60),
                  (unsigned long)(tot % 60));
-        draw_text(FB_WIDTH / 2, TIMER_LABEL_Y, buffer, &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_LABEL);
-        draw_fill_rect(x, TIMER_BAR_Y, width, TIMER_BAR_H, THEME_COLOUR_LINE);
-        draw_fill_rect(x, TIMER_BAR_Y, (int32_t)((width * seconds) / tot), TIMER_BAR_H,
-                       warning ? THEME_COLOUR_WARNING : THEME_COLOUR_TX);
+        draw_text(FB_WIDTH - WIDGET_SAFE, label_y, buffer, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
+        level_bar_draw(WIDGET_SAFE, TIMER_BAR_Y, FB_WIDTH - (2 * WIDGET_SAFE), TIMER_BAR_H,
+                       (int)((seconds * 100) / tot), warning ? THEME_COLOUR_WARNING : THEME_COLOUR_TX);
     } else {
-        draw_text(FB_WIDTH / 2, TIMER_LABEL_Y, text(TEXT_UI_ELAPSED), &font_roboto17, FONT_ALIGN_CENTER,
+        draw_text(FB_WIDTH - WIDGET_SAFE, label_y, text(TEXT_UI_ELAPSED), &font_roboto17, FONT_ALIGN_RIGHT,
                   THEME_COLOUR_TEXT_LABEL);
+    }
+}
+
+// A chip under the card, when it fits (a long contact name)
+static void chip_add(icons_id_t icon, const char *chip_text, theme_colour_t colour, bool strong)
+{
+    const font_t *font = &font_roboto17;
+
+    if (chip_text[0] && ((WIDGET_SAFE + chip_width(icon, chip_text, font)) <= (FB_WIDTH - WIDGET_SAFE))) {
+        (void)chip_draw_icon(WIDGET_SAFE, CARD_Y + CARD_H + CHIPS_GAP, icon, chip_text, font, colour, strong);
     }
 }
 
 static void draw(void)
 {
-    status_bar_data_t bar = {.state = STATUS_BAR_TRANSMITTING}; // "TX" is the bar's own; FM has no items
-    char buffer[32];
+    bars_status_t bar = {.state = BARS_TRANSMITTING}; // the bar red; FM has no items
     char ts[8];
     char cc[12];
 
@@ -544,42 +579,39 @@ static void draw(void)
         return;
     }
 
-    if (dmr()) { // the timeslot and colour code after "TX" (docs/ui-design.md 5.4)
+    if (dmr()) { // the timeslot and colour code on the status bar (docs/ui-design.md 5.4)
         snprintf(ts, sizeof(ts), "TS%d", tx.target.timeslot);
         snprintf(cc, sizeof(cc), "CC%d", codeplug_colour_code(&tx.channel));
         bar.item1 = ts;
         bar.item1_bold = true;
         bar.item2 = cc;
     }
-    status_bar_draw(&bar);
-    draw_text(WIDGET_MARGIN, LABEL_Y, tx.label, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-    draw_text(WIDGET_MARGIN, TITLE_Y, tx.title, &font_roboto32_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
-    format_frequency(tx.channel.tx_freq, buffer, sizeof(buffer));
+    bars_draw_status(&bar);
+    header_line_draw(HEADER_LINE_Y, tx.label, NULL);
+
+    // The transmission's card: the title large, the frequency under it
+    card_draw(CARD_Y, CARD_Y + CARD_H, CARD_RADIUS, false, 0);
+    draw_title(IN_X, IN_RIGHT, CARD_Y + TITLE_TOP, tx.title, THEME_COLOUR_TEXT);
+    draw_frequency(IN_X, IN_RIGHT, CARD_Y + FREQ_BASELINE, THEME_COLOUR_TEXT_SECOND);
+
+    // The chip under it: DMR where it goes (the TG or contact); the NAC, RAN, CAN or DG-ID of the other digital modes
     if (dmr()) {
-        // DMR: where it goes (the TG or contact), the frequency on the label's line
-        draw_text(FB_WIDTH - WIDGET_MARGIN, LABEL_Y, buffer, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
-        draw_text(WIDGET_MARGIN, DETAIL_Y, tx.target.name, &font_roboto20, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+        bool pc = ((tx.target.id >> 24) == TX_TARGET_PC_FLAG);
+
+        chip_add((pc ? ICONS_CONTACT : ICONS_TALKGROUP), tx.target.name, THEME_COLOUR_TX, true);
     } else {
-        draw_text(WIDGET_MARGIN, DETAIL_Y, buffer, &font_roboto20, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
-        if (tx.channel.mode == CODEPLUG_MODE_P25) { // the NAC on the frequency's line, right
+        cc[0] = '\0';
+        if (tx.channel.mode == CODEPLUG_MODE_P25) {
             snprintf(cc, sizeof(cc), "NAC %03X", codeplug_p25_nac(&tx.channel));
-            draw_text(FB_WIDTH - WIDGET_MARGIN, DETAIL_Y + 2, cc, &font_roboto17, FONT_ALIGN_RIGHT,
-                      THEME_COLOUR_TEXT_LABEL);
-        } else if (tx.channel.mode == CODEPLUG_MODE_NXDN) { // the RAN there
+        } else if (tx.channel.mode == CODEPLUG_MODE_NXDN) {
             snprintf(cc, sizeof(cc), "RAN %u", (unsigned)codeplug_nxdn_ran(&tx.channel));
-            draw_text(FB_WIDTH - WIDGET_MARGIN, DETAIL_Y + 2, cc, &font_roboto17, FONT_ALIGN_RIGHT,
-                      THEME_COLOUR_TEXT_LABEL);
-        } else if (tx.channel.mode == CODEPLUG_MODE_M17) { // the CAN there
+        } else if (tx.channel.mode == CODEPLUG_MODE_M17) {
             snprintf(cc, sizeof(cc), "CAN %u", (unsigned)codeplug_m17_can(&tx.channel));
-            draw_text(FB_WIDTH - WIDGET_MARGIN, DETAIL_Y + 2, cc, &font_roboto17, FONT_ALIGN_RIGHT,
-                      THEME_COLOUR_TEXT_LABEL);
-        } else if (tx.channel.mode == CODEPLUG_MODE_YSF) { // the DG-ID there
+        } else if (tx.channel.mode == CODEPLUG_MODE_YSF) {
             snprintf(cc, sizeof(cc), "DG-ID %u", (unsigned)codeplug_ysf_dgid(&tx.channel));
-            draw_text(FB_WIDTH - WIDGET_MARGIN, DETAIL_Y + 2, cc, &font_roboto17, FONT_ALIGN_RIGHT,
-                      THEME_COLOUR_TEXT_LABEL);
         }
+        chip_add(ICONS_COUNT, cc, THEME_COLOUR_TEXT_DIM, false);
     }
-    draw_hline(WIDGET_MARGIN, SEPARATOR_Y, FB_WIDTH - (2 * WIDGET_MARGIN), THEME_COLOUR_LINE);
     draw_timer();
     draw_bottom();
 }

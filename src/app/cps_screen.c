@@ -28,11 +28,11 @@
 
 /*
  * OpenDMR, screen: the CPS link (uiCPS.c), over every other screen while the CPS reads or writes the codeplug:
- *   the status bar, the title (as the hotspot screen)
- *   "Reading" / "Writing" (the receive / transmit colour)
- *   the part of the codeplug its address is in, with its icon (channels, zones, contacts...)
- *   how far it is in that part (the end of the last request in the part's addresses; the CPS may begin within it),
- *   a bar and the percentage; none for an address in no known part
+ *   the status bar, the title on the header line (as the hotspot screen)
+ *   "Reading" / "Writing" (in the receive / transmit colour) and the percentage,
+ *   the part of the codeplug its address is in, with its icon (channels, zones, contacts...), and a bar: how far it is
+ *   in that part (the end of the last request in the part's addresses; the CPS may begin within it); no percentage
+ *   nor bar for an address in no known part
  *   the bottom bar: keep the cable in
  *
  * A codeplug read, as the CPS sends it (logged on the radio): twice open, clear, 4 lines, render, red LED, the radio
@@ -56,13 +56,13 @@
 #define PERCENT_STEP   2 // a redraw for each 2 % more
 #define CLOSE_DELAY_MS 2000
 
-#define TITLE_Y    66
-#define DOING_Y    126
-#define PART_Y     152 // the icon and the name
-#define BAR_Y      192
-#define BAR_W      160
-#define BAR_H      6
-#define PERCENT_Y  206
+// The card style (widgets.h), plain on the background: "CPS" on the header line, what it does (in the receive /
+// transmit colour) and how far (the percentage), the part with its icon, the bar, between the safe margins
+#define IN_RIGHT (FB_WIDTH - WIDGET_SAFE)
+#define DOING_Y  66
+#define PART_Y   92 // the icon and the name
+#define BAR_Y    132
+#define BAR_H    8
 
 // cable_link.c CPS_ACCESS_x
 #define AREA_FLASH  1
@@ -214,42 +214,39 @@ static void draw(void)
 {
     cps_state_t s;
     char percent[8];
-    const font_t *name_font = &font_roboto20;
+    const font_t *name_font = &font_roboto22;
     const font_t *small = &font_roboto17;
 
     taskENTER_CRITICAL();
     s = state;
     taskEXIT_CRITICAL();
 
-    status_bar_data_t bar = {0};
-    status_bar_draw(&bar);
-    draw_text(FB_WIDTH / 2, TITLE_Y, text(TEXT_CPS_TITLE), &font_roboto32_bold, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
-    theme_colour_t colour = s.writing ? THEME_COLOUR_TX : THEME_COLOUR_RX;
-    draw_text(FB_WIDTH / 2, DOING_Y, text(s.writing ? TEXT_CPS_WRITING : TEXT_CPS_READING), small, FONT_ALIGN_CENTER,
-              colour);
+    bars_status_t bar = {0};
+    bars_draw_status(&bar);
+    header_line_draw(HEADER_LINE_Y, text(TEXT_CPS_TITLE), NULL);
 
-    // the icon and the name, centred together
+    // "Reading" / "Writing" in the receive / transmit colour, the percentage on the right
+    theme_colour_t colour = s.writing ? THEME_COLOUR_TX : THEME_COLOUR_RX;
+    draw_text(WIDGET_SAFE, DOING_Y, text(s.writing ? TEXT_CPS_WRITING : TEXT_CPS_READING), &font_roboto17_bold,
+              FONT_ALIGN_LEFT, colour);
+    if (s.range >= 0) {
+        snprintf(percent, sizeof(percent), "%d%%", s.percent);
+        draw_text(IN_RIGHT, DOING_Y, percent, small, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
+    }
+
+    // the part with its icon
     text_id_t part = (s.range >= 0) ? ranges[s.range].name : TEXT_CPS_CODEPLUG;
-    const char *name = text(part);
-    int32_t gap = 8;
-    int32_t width = ICONS_SIZE + 2 + gap + font_text_width(name_font, name);
-    int32_t x = (FB_WIDTH - width) / 2;
-    icons_draw(x, PART_Y + ((name_font->line_height - ICONS_SIZE) / 2), icon_of(part), THEME_COLOUR_TEXT_SECOND);
-    draw_text(x + ICONS_SIZE + 2 + gap, PART_Y, name, name_font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+    int32_t name_x = WIDGET_SAFE + ICONS_SIZE + 2 + 8;
+    icons_draw(WIDGET_SAFE, PART_Y + ((name_font->line_height - ICONS_SIZE) / 2), icon_of(part),
+               THEME_COLOUR_TEXT_SECOND);
+    draw_text_fitted(name_x, PART_Y, text(part), name_font, IN_RIGHT - name_x, THEME_COLOUR_TEXT);
 
     // how far in that part
     if (s.range >= 0) {
-        int32_t bar_x = (FB_WIDTH - BAR_W) / 2;
-        draw_fill_rect(bar_x, BAR_Y, BAR_W, BAR_H, THEME_COLOUR_LINE);
-        draw_fill_rect(bar_x, BAR_Y, (BAR_W * s.percent) / 100, BAR_H, colour);
-        snprintf(percent, sizeof(percent), "%d%%", s.percent);
-        draw_text(FB_WIDTH / 2, PERCENT_Y, percent, small, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_LABEL);
+        level_bar_draw(WIDGET_SAFE, BAR_Y, IN_RIGHT - WIDGET_SAFE, BAR_H, s.percent, colour);
     }
 
-    int32_t bar_top = WIDGET_BOTTOM_BAR_TOP + 2;
-    bottom_bar_draw_soft_keys(NULL, NULL);
-    draw_text(FB_WIDTH / 2, bar_top + ((FB_HEIGHT - bar_top - small->line_height) / 2), text(TEXT_CPS_KEEP_CABLE),
-              small, FONT_ALIGN_CENTER, THEME_COLOUR_WARNING);
+    bars_draw_message(text(TEXT_CPS_KEEP_CABLE), THEME_COLOUR_WARNING);
 }
 
 const ui_screen_t cps_screen = {

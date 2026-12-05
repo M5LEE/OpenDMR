@@ -52,4 +52,7 @@ bool cable_link_used_within(uint32_t ms);
 // and a CPS write's sector must not interleave)
 uint8_t *cable_link_sector_buffer(void);
 
+// The command line over the cable ('D' 't', app/cli.c), set by main.c: the reply length
+extern uint32_t (*cable_link_cli)(volatile uint8_t *request, volatile uint8_t *reply, uint32_t reply_size);
+
 #endif

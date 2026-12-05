@@ -190,7 +190,7 @@ static void draw(void)
     char position[16];
 
     snprintf(position, sizeof(position), "%d/%d", (int)selected, ROWS - 1);
-    list_view_draw_title(text(TEXT_KEY_SETTINGS), position);
+    bars_draw_title(text(TEXT_KEY_SETTINGS), position);
 
     for (int row = 0; row < LIST_VIEW_ROWS; row++) {
         int at = list_row_index(row, selected - 1, ROWS - 1);
@@ -223,11 +223,11 @@ static void draw(void)
         char line[64];
 
         snprintf(line, sizeof(line), "%s: %s", text(TEXT_KEY_TAKEN_FROM), text(keymap_action_name(state.lost)));
-        bottom_bar_draw_soft_keys(line, NULL);
+        bars_draw_keys(line, NULL);
     } else if (state.capturing) {
-        bottom_bar_draw_soft_keys(NULL, text(TEXT_UI_CANCEL));
+        bars_draw_keys(NULL, text(TEXT_UI_CANCEL));
     } else {
-        bottom_bar_draw_soft_keys(text(TEXT_UI_EDIT), text(TEXT_UI_BACK));
+        bars_draw_keys(text(TEXT_UI_EDIT), text(TEXT_UI_BACK));
     }
 }
 

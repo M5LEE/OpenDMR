@@ -46,7 +46,8 @@
 #define BOOT_SPLASH_DISPLAY_MS 1800
 #define BOOT_PALETTE_COLORS    16
 #define BOOT_PALETTE_BYTES     (BOOT_PALETTE_COLORS * sizeof(uint16_t))
-#define BOOT_IMAGE_BLOCK_BYTES (BOOT_PALETTE_BYTES + FB_BYTES)
+#define BOOT_IMAGE_BLOCK_BYTES (BOOT_PALETTE_BYTES + FB_PALETTE_IMAGE_BYTES)
+#define BOOT_ROW_BYTES         (FB_WIDTH / 2)
 
 static bool has_custom_image(uint32_t *out_address)
 {
@@ -87,18 +88,27 @@ static bool handle(const ui_event_t *ev)
     return false;
 }
 
+// The rows of the current strip, read from the image one at a time and turned into colours by its palette
 static void draw(void)
 {
     uint32_t address = 0;
     uint16_t custom_palette[BOOT_PALETTE_COLORS];
-    uint8_t *fb = fb_get_buffer();
+    uint8_t packed[BOOT_ROW_BYTES];
+    uint16_t row[FB_WIDTH];
 
-    // Custom boot image format: 32 bytes palette (16x uint16_t) + 38400 bytes 4-bpp pixel data
-    if (has_custom_image(&address) &&
-        flash_read(address, (uint8_t *)custom_palette, sizeof(custom_palette)) &&
-        flash_read(address + sizeof(custom_palette), fb, FB_BYTES)) {
-        fb_set_palette(custom_palette);
-        fb_mark_rows_drawn(0, FB_HEIGHT);
+    // Custom boot image format: 32 bytes palette (16x uint16_t) + 38400 bytes 4-bpp pixel data (high nibble first)
+    if (!has_custom_image(&address) || !flash_read(address, (uint8_t *)custom_palette, sizeof(custom_palette))) {
+        return;
+    }
+    for (int32_t y = fb_strip_top(); y < fb_strip_bottom(); y++) {
+        if (!flash_read(address + BOOT_PALETTE_BYTES + ((uint32_t)y * BOOT_ROW_BYTES), packed, sizeof(packed))) {
+            return;
+        }
+        for (int32_t i = 0; i < BOOT_ROW_BYTES; i++) {
+            row[2 * i] = custom_palette[packed[i] >> 4];
+            row[(2 * i) + 1] = custom_palette[packed[i] & 0x0F];
+        }
+        fb_draw_row(0, y, row, FB_WIDTH);
     }
 }
 

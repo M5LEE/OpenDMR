@@ -26,14 +26,49 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifndef DM32_DEBUG_COMMANDS_H
-#define DM32_DEBUG_COMMANDS_H
+#include <string.h>
+#include "widgets.h"
+#include "draw.h"
+#include "fonts.h"
 
-#include <stdint.h>
+// A frequency as the radios show it: the digits large, the last ones (the 10 Hz digits) small, both on one baseline.
+// Saira SemiBold, the digits and the dot only (tools/fonts/regen_fonts.py)
 
-// Handles a 'D' request of the cable link (cable_link.c); returns the reply length
-uint32_t debug_handle_command(volatile uint8_t *request, volatile uint8_t *reply, uint32_t reply_size);
-// Commands of the app, tried for the ones not here (app/test_link.c): the reply length, 0: not one of them
-extern uint32_t (*debug_app_command)(volatile uint8_t *request, volatile uint8_t *reply, uint32_t reply_size);
+const freq_style_t FREQ_STYLE_VFO = {&font_saira40_semibold, &font_saira22_semibold, 2};     // "433.500" "00"
+const freq_style_t FREQ_STYLE_CHANNEL = {&font_saira30_semibold, &font_saira17_semibold, 2}; // "462.662" "50"
+const freq_style_t FREQ_STYLE_DUAL_WATCH = {&font_saira17_semibold, NULL, 0}; // the paths' cards: all 17 px
 
-#endif
+// The font of text's character at
+static const font_t *font_at(const freq_style_t *style, size_t length, size_t at)
+{
+    return (style->small && ((at + style->small_count) >= length)) ? style->small : style->large;
+}
+
+int32_t freq_text_width(const freq_style_t *style, const char *text, size_t at)
+{
+    size_t length = strlen(text);
+    int32_t width = 0;
+    char one[2] = {0, 0};
+
+    for (size_t i = 0; (i < at) && (i < length); i++) {
+        one[0] = text[i];
+        width += font_text_width(font_at(style, length, i), one);
+    }
+    return width;
+}
+
+int32_t freq_text_draw(int32_t x, int32_t y, const char *text, const freq_style_t *style, theme_colour_t colour)
+{
+    size_t length = strlen(text);
+    size_t split = (style->small && (length > style->small_count)) ? (length - style->small_count) : length;
+    char part[16];
+
+    memcpy(part, text, split);
+    part[split] = '\0';
+    x = font_draw_text(x, y, part, style->large, FONT_ALIGN_LEFT, theme_colour(colour));
+    if (split < length) {
+        x = font_draw_text(x, y + style->large->ascent - style->small->ascent, &text[split], style->small,
+                           FONT_ALIGN_LEFT, theme_colour(colour));
+    }
+    return x;
+}

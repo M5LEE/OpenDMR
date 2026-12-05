@@ -6,7 +6,7 @@
 
 ## 1. 文件和目录
 
-- 文件名全小写，多个单词用下划线：`cable_link.c`、`status_bar.c`、`roboto17_bold.c`。
+- 文件名全小写，多个单词用下划线：`cable_link.c`、`list_view.c`、`roboto17_bold.c`。
 - 名字说明用途，不用芯片代号或历史名字：屏幕驱动叫 `panel.c`，不叫 `HX8353E.c`（实际芯片是 ST7789 命令集）。
 - 每个 `.c` 配一个同名 `.h`，头文件只放对外的接口。
 - 目录按分层放（见 [architecture.md](architecture.md) 第 2 节），文件放在它所属的层。

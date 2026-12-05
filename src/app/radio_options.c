@@ -244,7 +244,7 @@ static const ui_custom_t user_power = {
 
 static void default_power_format(char *buffer, size_t size)
 {
-    snprintf(buffer, size, "%s", bottom_bar_power_label(settings.tx_power_level));
+    snprintf(buffer, size, "%s", bars_power_label(settings.tx_power_level));
 }
 
 static void default_power_change(int direction, uint8_t modifiers)
@@ -283,14 +283,14 @@ static void power_to_all_answered(bool yes)
 
 static void power_to_all_format(char *buffer, size_t size)
 {
-    snprintf(buffer, size, "%s", bottom_bar_power_label(settings.tx_power_level));
+    snprintf(buffer, size, "%s", bars_power_label(settings.tx_power_level));
 }
 
 static void power_to_all_select(void)
 {
     power_question = (message_box_t){.title = text(TEXT_POWER_TO_ALL),
                                      .line1 = text(TEXT_POWER_TO_ALL_ASK),
-                                     .line2 = bottom_bar_power_label(settings.tx_power_level),
+                                     .line2 = bars_power_label(settings.tx_power_level),
                                      .buttons = MESSAGE_BOX_YES_NO,
                                      .answered = power_to_all_answered};
     ui_push(&message_box_screen, &power_question);

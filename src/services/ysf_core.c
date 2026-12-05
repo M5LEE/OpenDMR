@@ -615,6 +615,11 @@ void ysf_tx_vd2_dtmf(const ysf_fich_t *f, const uint8_t dch[10], uint8_t symbol,
     }
 }
 
+// DT1 (FN 6) as MMDVM_CM's DMR2YSF sends it to Yaesu radios (DMR2YSF.ini DT1=1,34,97,95,43,3,17,0,0,0; a real FTM-400D
+// sends 48 22 61 5F 25 03 52 ...): the bytes' meaning is not in the spec (radio model, GPS), all zeros may keep a Yaesu
+// radio from showing the caller (#319)
+static const uint8_t VD2_DT1[10] = {0x01, 0x22, 0x61, 0x5F, 0x2B, 0x03, 0x11, 0x00, 0x00, 0x00};
+
 void ysf_vd2_dch(int fn, const char *dst, const char *src, const char *radio_id, uint8_t out[10])
 {
     switch (fn) {
@@ -624,7 +629,7 @@ void ysf_vd2_dch(int fn, const char *dst, const char *src, const char *radio_id,
         pad(out, NULL, 5);
         pad(out + 5, radio_id, 5);
         break;
-    case 6: memset(out, 0, 10); break;
+    case 6: memcpy(out, VD2_DT1, 10); break;
     default: pad(out, NULL, 10); break;
     }
 }

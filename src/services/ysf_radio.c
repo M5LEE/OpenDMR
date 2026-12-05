@@ -382,7 +382,7 @@ static void transmit(void)
         nf = 0;
         uint8_t dch[10];
         f.fn = (uint8_t)fn;
-        ysf_vd2_dch(fn, dst, src, NULL, dch);
+        ysf_vd2_dch(fn, dst, src, YSF_RADIO_ID, dch);
         ysf_tx_vd2(&f, dch, (const uint8_t(*)[9])tx_ambe, tx_dibits);
         tx_put_frame(tx_dibits);
         if (ysf_tx_stats[1] < 3) {
@@ -475,7 +475,7 @@ static void dtmf_data(void)
     static const uint8_t silence[5][9] = {{0}};
     for (int lead_frame = 0; lead_frame < DTMF_LEAD_FRAMES; lead_frame++) {
         f.fn = (uint8_t)fn;
-        ysf_vd2_dch(fn, dst, src, NULL, dch);
+        ysf_vd2_dch(fn, dst, src, YSF_RADIO_ID, dch);
         ysf_tx_vd2(&f, dch, silence, tx_dibits);
         dtmf_put_frame(tx_dibits);
         if (dtmf_abort) {
@@ -489,7 +489,7 @@ static void dtmf_data(void)
         }
         for (int repeat = 0; repeat < DTMF_FRAMES_PER_DIGIT; repeat++) {
             f.fn = (uint8_t)fn;
-            ysf_vd2_dch(fn, dst, src, NULL, dch);
+            ysf_vd2_dch(fn, dst, src, YSF_RADIO_ID, dch);
             ysf_tx_vd2_dtmf(&f, dch, dtmf_seq[i], tx_dibits);
             dtmf_put_frame(tx_dibits);
             if (dtmf_abort) {
@@ -500,7 +500,7 @@ static void dtmf_data(void)
         // Without a gap the decoder keeps the key pressed and ignores the following digits.
         for (int gap = 0; (i + 1 < length) && (gap < DTMF_GAP_FRAMES); gap++) {
             f.fn = (uint8_t)fn;
-            ysf_vd2_dch(fn, dst, src, NULL, dch);
+            ysf_vd2_dch(fn, dst, src, YSF_RADIO_ID, dch);
             ysf_tx_vd2(&f, dch, silence, tx_dibits);
             dtmf_put_frame(tx_dibits);
             if (dtmf_abort) {

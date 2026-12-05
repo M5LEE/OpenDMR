@@ -41,4 +41,18 @@ void dual_watch_set(bool on);
 bool dual_watch_show(void); // from the enter of the channel / VFO screen: pushed when on; true: pushed
 void dual_watch_scan_ended(void); // scan_stop(): the dual watch paused by the scan is back
 
+// What it does, for the cable command line ("state dual"): the paths (channel number, -1 VFO A, -2 VFO B), the
+// selected one (0 / 1), the one on the radio now, the PTT's, its state (watching, checking, receiving, hang)
+typedef struct {
+    bool on;
+    int16_t path[2];
+    int selected;
+    int current;
+    int tx; // the path the PTT would transmit on now
+    const char *state;
+} dual_watch_info_t;
+void dual_watch_info(dual_watch_info_t *info);
+// A VFO or channel changed from outside the screens (the command line's "set vfo="): the paths loaded again
+void dual_watch_paths_changed(void);
+
 #endif

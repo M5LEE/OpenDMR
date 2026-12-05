@@ -54,7 +54,15 @@
 #define REFRESH_MS      1000
 #define LOCATION_UNSET  0x7F000000UL // settings.location_lat never set
 #define LOCATION_SOUTH  0x80000000UL
-#define ENTRY_Y         50
+#define READING_Y       50 // the graph's voltage and percentage
+// The pages' entries: a field each, plain (as number_entry.c's): the name small above the value typed in roboto32, a
+// line under it (the accent for the field being typed), then the current value under
+#define FIELD_Y         (HEADER_LINE_Y + 6)
+#define FIELD_H         56
+#define FIELD_GAP       8
+#define UNDERLINE_H     2
+#define VALUE_Y         12 // in the field, roboto32's line top: the digits' baseline 42 rows down, the cursor under
+#define CURSOR_H        4  // as digit_entry_draw()'s
 #define GRAPH_POINTS    94 // 2 pixels each
 #define GRAPH_LEFT      40
 #define GRAPH_TOP       96
@@ -326,7 +334,7 @@ static void draw_list(void)
 {
     char values[ITEMS][24];
 
-    list_view_draw_title(text(TEXT_RADIO_INFO), NULL);
+    bars_draw_title(text(TEXT_RADIO_INFO), NULL);
     for (int i = 0; i < ITEMS; i++) {
         list_view_row_t row = {.icon = ICONS_COUNT, .name = item_name(i)};
 
@@ -334,20 +342,26 @@ static void draw_list(void)
         row.selected = (i == selected);
         list_view_draw_row(i, &row);
     }
-    bottom_bar_draw_soft_keys(((selected == ITEM_BATTERY) || (selected == ITEM_UPTIME))
+    bars_draw_keys(((selected == ITEM_BATTERY) || (selected == ITEM_UPTIME))
                                   ? NULL
                                   : text((selected == ITEM_GRAPH) ? TEXT_UI_SELECT : TEXT_UI_EDIT),
                               text(TEXT_UI_BACK));
 }
 
-// A field from a template ('0' where a digit goes): the digits typed for it, the rest of the template dim
+// A field from a template ('0' where a digit goes): its name small on the left above the value, a hint on the right,
+// the digits typed for it, the rest of the template unlit and the next digit underlined (as digit_entry_draw()); under
+// it an accent line while it is the field being typed (the last one once all are typed), else a faint separator;
+// returns the y under it
 static int32_t draw_field(int32_t y, const char *label, const char *hint, const char *template, int first, int count)
 {
+    const font_t *font = &font_roboto32_bold;
     char typed[24];
     int entered = CLAMP(digit_count - first, 0, count);
     int slot = 0;
     int split = 0;
+    int next = -1; // the template's character the next digit goes to; -1: complete
     int length = (int)strlen(template);
+    bool typing = (digit_count >= first) && ((digit_count < (first + count)) || ((first + count) >= digits_needed()));
 
     snprintf(typed, sizeof(typed), "%s", template);
     for (int i = 0; i < length; i++) {
@@ -355,6 +369,8 @@ static int32_t draw_field(int32_t y, const char *label, const char *hint, const 
             if (slot < entered) {
                 typed[i] = digits[first + slot];
                 split = i + 1;
+            } else if (slot == entered) {
+                next = i;
             }
             slot++;
         }
@@ -364,11 +380,24 @@ static int32_t draw_field(int32_t y, const char *label, const char *hint, const 
     }
     typed[split] = '\0';
 
-    draw_text(WIDGET_MARGIN, y, label, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-    draw_text(FB_WIDTH - WIDGET_MARGIN, y, hint, &font_roboto14, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
-    draw_text(WIDGET_MARGIN, y + 24, template, &font_roboto32_bold, FONT_ALIGN_LEFT, THEME_COLOUR_OFF);
-    draw_text(WIDGET_MARGIN, y + 24, typed, &font_roboto32_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
-    return y + 70;
+    draw_text(WIDGET_SAFE, y + 3, label, &font_roboto12_bold, FONT_ALIGN_LEFT, THEME_COLOUR_ACCENT);
+    draw_text(FB_WIDTH - WIDGET_SAFE, y + 3, hint, &font_roboto12, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
+    draw_text(WIDGET_SAFE, y + VALUE_Y, template, font, FONT_ALIGN_LEFT, THEME_COLOUR_OFF);
+    draw_text(WIDGET_SAFE, y + VALUE_Y, typed, font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+    if (next >= 0) {
+        char before[24];
+
+        snprintf(before, sizeof(before), "%.*s", next, template);
+        draw_fill_rect(WIDGET_SAFE + font_text_width(font, before), y + VALUE_Y + font->line_height - 2,
+                       font_text_width(font, "0"), CURSOR_H, THEME_COLOUR_ACCENT);
+    }
+    if (typing) {
+        draw_fill_rect(WIDGET_SAFE, y + FIELD_H - UNDERLINE_H, FB_WIDTH - (2 * WIDGET_SAFE), UNDERLINE_H,
+                       THEME_COLOUR_ACCENT);
+    } else {
+        separator_draw(WIDGET_SAFE, y + FIELD_H - 1, FB_WIDTH - (2 * WIDGET_SAFE));
+    }
+    return y + FIELD_H + FIELD_GAP;
 }
 
 static void draw_entry(void)
@@ -376,9 +405,9 @@ static void draw_entry(void)
     char hint[48];
     char value[48];
     char line[64];
-    int32_t y = ENTRY_Y;
+    int32_t y = FIELD_Y;
 
-    list_view_draw_title(item_name(page), NULL);
+    bars_draw_title(item_name(page), NULL);
     if (page == ITEM_LOCATION) {
         char template[16];
 
@@ -403,9 +432,9 @@ static void draw_entry(void)
         y = draw_field(y, item_name(page), hint, (page == ITEM_DATE) ? "0000-00-00" : "00:00:00", 0, digits_needed());
     }
 
-    draw_hline(WIDGET_MARGIN, y, FB_WIDTH - (2 * WIDGET_MARGIN), THEME_COLOUR_LINE);
+    // Under the fields: the current value, the location's degrees too
     snprintf(line, sizeof(line), "%s  %s", text(TEXT_UI_NOW), item_value(page, value, sizeof(value)));
-    draw_text(WIDGET_MARGIN, y + 8, line, &font_roboto20, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
+    draw_text(WIDGET_SAFE, y, line, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
     if ((page == ITEM_LOCATION) && (settings.location_lat != LOCATION_UNSET)) {
         char lat[16];
         char lon[16];
@@ -413,9 +442,9 @@ static void draw_entry(void)
         format_degrees(lat, sizeof(lat), settings.location_lat, 'N', 'S');
         format_degrees(lon, sizeof(lon), settings.location_lon, 'E', 'W');
         snprintf(line, sizeof(line), "%s  %s", lat, lon);
-        draw_text(WIDGET_MARGIN, y + 34, line, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
+        draw_text(WIDGET_SAFE, y + 24, line, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
     }
-    bottom_bar_draw_soft_keys("OK", text((digit_count != 0) ? TEXT_UI_CANCEL : TEXT_UI_BACK));
+    bars_draw_keys("OK", text((digit_count != 0) ? TEXT_UI_CANCEL : TEXT_UI_BACK));
 }
 
 static int32_t graph_y(int volts_x10)
@@ -436,9 +465,9 @@ static void draw_graph(void)
     int volts_x10 = battery_voltage_x10();
     char buffer[32];
 
-    list_view_draw_title(text(TEXT_UI_BATTERY_GRAPH), NULL);
+    bars_draw_title(text(TEXT_UI_BATTERY_GRAPH), NULL);
     snprintf(buffer, sizeof(buffer), "%d.%dV  %d%%", volts_x10 / 10, volts_x10 % 10, battery_percent());
-    draw_text(WIDGET_MARGIN, ENTRY_Y, buffer, &font_roboto22, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+    draw_text(WIDGET_SAFE, READING_Y, buffer, &font_roboto22, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
 
     draw_fill_rect(GRAPH_LEFT - 3, GRAPH_TOP, 1, (GRAPH_BOTTOM - GRAPH_TOP) + 3, THEME_COLOUR_TEXT_LABEL);
     draw_fill_rect(GRAPH_LEFT - 3, GRAPH_BOTTOM + 2, (right - GRAPH_LEFT) + 3, 1, THEME_COLOUR_TEXT_LABEL);
@@ -463,7 +492,7 @@ static void draw_graph(void)
             draw_fill_rect(x, y, 3, 1, THEME_COLOUR_TEXT_SECOND);
         }
     }
-    bottom_bar_draw_soft_keys(NULL, text(TEXT_UI_BACK));
+    bars_draw_keys(NULL, text(TEXT_UI_BACK));
 }
 
 static void draw(void)

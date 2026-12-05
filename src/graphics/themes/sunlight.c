@@ -44,7 +44,7 @@ const theme_t theme_sunlight = {
         0x101820, // labels
         0x000000, // second text
         0x000000, // text
-        0xB0420A, // accent
+        0x0062D6, // accent: the usual system blue, darker for outdoors
         0x008A3E, // receive
         0xE0102E, // transmit
         0x8A5600, // warning
