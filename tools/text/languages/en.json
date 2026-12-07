@@ -267,6 +267,7 @@
     "TEXT_APRS_SMART": "Smart",
     "TEXT_APRS_CHANNEL": "Channel",
     "TEXT_APRS_DECAY": "Decay",
+    "TEXT_APRS_HEARD": "Heard",
     "TEXT_APRS_COMPRESS": "Compress",
     "TEXT_APRS_INTERVAL": "Interval",
     "TEXT_APRS_MESSAGE_INTERVAL": "Msg Interval",
@@ -340,7 +341,11 @@
     "TEXT_UI_CHIP": "Chip",
     "TEXT_UI_MODEL": "Model",
     "TEXT_UI_BATTERY_GRAPH": "Battery graph",
-    "TEXT_UI_UP_DOWN": "Up/Down",
+    "TEXT_UI_HASH_N_S": "#: N/S",
+    "TEXT_UI_HASH_E_W": "#: E/W",
+    "TEXT_STYLE": "Style",
+    "TEXT_STYLE_COLOUR": "Colour",
+    "TEXT_STYLE_CLASSIC": "Classic",
     "TEXT_UI_DOWN_FULL_LIST": "Down: full list",
     "TEXT_UI_EDIT": "Edit",
     "TEXT_NOT_YET": "Not yet",
@@ -492,6 +497,14 @@
     "TEXT_P25_TRUNK_FOLLOW": "P25 trunking",
     "TEXT_KEY_MONITOR": "Monitor",
     "TEXT_MONITOR_ANALOG_ONLY": "FM, AM, SSB only",
-    "TEXT_KEY_MONITOR_HOLD": "Monitor (hold)"
+    "TEXT_KEY_MONITOR_HOLD": "Monitor (hold)",
+    "TEXT_P25_ID_LOOKUP": "P25 ID lookup",
+    "TEXT_SCAN_SCANNING": "Scanning",
+    "TEXT_SCAN_PAUSED": "Paused",
+    "TEXT_SCAN_SIGNAL": "Signal, holding",
+    "TEXT_SCAN_STOPPED": "Stopped on signal",
+    "TEXT_SCAN_HINT_SCANNING": "pause   Red: stop",
+    "TEXT_SCAN_HINT_SIGNAL": "go on   *: skip",
+    "TEXT_SCAN_HINT_STOPPED": "or knob: scan again"
   }
 }

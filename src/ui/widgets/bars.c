@@ -34,6 +34,7 @@
 #include "datetime.h"
 #include "settings.h"
 #include "gps.h"
+#include "aprs_heard.h"
 #include "sms.h"
 #include "paint.h"
 #include "aprs.h"
@@ -80,7 +81,7 @@ void bars_draw_status(const bars_status_t *data)
     int32_t x = WIDGET_SAFE;
     char buffer[16];
 
-    if (!fb_strip_hits(0, WIDGET_STATUS_BAR_HEIGHT + 2)) {
+    if (!fb_window_rows(0, WIDGET_STATUS_BAR_HEIGHT + 2)) {
         return;
     }
     band_draw(0, WIDGET_STATUS_BAR_HEIGHT, theme_colour(fill), true); // the bar only: the 2 rows under it the screen's
@@ -135,6 +136,14 @@ void bars_draw_status(const bars_status_t *data)
         snprintf(buffer, sizeof(buffer), "%d", (unread > 99) ? 99 : unread);
         x = font_draw_text(x, text_y, buffer, &font_roboto17_bold, FONT_ALIGN_LEFT, theme_colour(text)) + 10;
     }
+    // APRS stations new since the last heard screen was opened: the pin and how many (aprs_heard.h), as the messages
+    int stations = aprs_heard_unread();
+    if (stations > 0) {
+        icons_draw(x, (WIDGET_STATUS_BAR_HEIGHT - ICONS_SIZE) / 2, ICONS_APRS, text);
+        x += ICONS_WIDTH + 2;
+        snprintf(buffer, sizeof(buffer), "%d", (stations > 99) ? 99 : stations);
+        x = font_draw_text(x, text_y, buffer, &font_roboto17_bold, FONT_ALIGN_LEFT, theme_colour(text)) + 10;
+    }
 
     if (data->item1) {
         x = font_draw_text(x, text_y, data->item1, (data->item1_bold ? &font_roboto17_bold : &font_roboto17),
@@ -160,6 +169,25 @@ static void draw_aprs_mark(int32_t right, int32_t y)
     }
 }
 
+#define BOTTOM_SHADOW_ROWS 4
+
+// The bottom bar raised over the screen: the card's colour, lighter at its top to darker at its foot, its top row lit,
+// a soft shadow over the rows above it (drawn after the screen); its text in the screen's text colours
+static void bottom_band(void)
+{
+    static const int32_t shadow[BOTTOM_SHADOW_ROWS] = {1, 2, 3, 4}; // of FB_ALPHA_OPAQUE, toward the bar
+    uint16_t face = theme_card();
+    uint16_t white = paint_rgb(0xFFFFFF);
+    uint16_t black = paint_rgb(0x000000);
+
+    for (int32_t i = 0; i < BOTTOM_SHADOW_ROWS; i++) {
+        fb_blend_span(0, FB_WIDTH, WIDGET_BOTTOM_BAR_TOP - BOTTOM_SHADOW_ROWS + i, black, shadow[i]);
+    }
+    paint_vgradient(0, WIDGET_BOTTOM_BAR_TOP, FB_WIDTH, FB_HEIGHT - WIDGET_BOTTOM_BAR_TOP, paint_mix(face, white, 40),
+                    paint_mix(face, black, 48));
+    fb_blend_span(0, FB_WIDTH, WIDGET_BOTTOM_BAR_TOP, white, 6);
+}
+
 const char *bars_power_label(int level)
 {
     static const char *const labels[] = {"50mW", "500mW", "1W", "2W", "3W", "4W", "5W", "7W", "10W", "+W-"};
@@ -176,10 +204,10 @@ void bars_draw_mode(const bars_mode_t *data)
     const int32_t text_y = bar_top + ((bar_height - font->line_height) / 2);
     int32_t x = WIDGET_SAFE;
 
-    if (!fb_strip_hits(WIDGET_BOTTOM_BAR_TOP, FB_HEIGHT)) {
+    if (!fb_window_rows(WIDGET_BOTTOM_BAR_TOP - BOTTOM_SHADOW_ROWS, FB_HEIGHT)) {
         return;
     }
-    band_draw(WIDGET_BOTTOM_BAR_TOP, FB_HEIGHT - WIDGET_BOTTOM_BAR_TOP, theme_colour(THEME_COLOUR_PANEL), false);
+    bottom_band();
 
     if (data->mode) {
         // the mode on its box (card.c: the accent colour, one width for all modes)
@@ -190,20 +218,20 @@ void bars_draw_mode(const bars_mode_t *data)
 
     if (data->item1) {
         int32_t widest = x + font_text_width(font, "500mW") + 12;
-        x = font_draw_text(x, text_y, data->item1, font, FONT_ALIGN_LEFT, theme_colour(THEME_COLOUR_PANEL_TEXT)) + 12;
+        x = font_draw_text(x, text_y, data->item1, font, FONT_ALIGN_LEFT, theme_colour(THEME_COLOUR_TEXT)) + 12;
         if (data->item2_fixed && (x < widest)) {
             x = widest;
         }
     }
 
     if (data->item2) {
-        draw_text(x, text_y, data->item2, font, FONT_ALIGN_LEFT, THEME_COLOUR_PANEL_LABEL);
+        draw_text(x, text_y, data->item2, font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
     }
 
     int32_t right = FB_WIDTH - WIDGET_MARGIN;
 
     if (data->right) {
-        draw_text(right, text_y, data->right, font, FONT_ALIGN_RIGHT, THEME_COLOUR_PANEL_LABEL);
+        draw_text(right, text_y, data->right, font, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
         right -= font_text_width(font, data->right) + 10;
     }
     draw_aprs_mark(right, text_y);
@@ -214,10 +242,10 @@ void bars_draw_message(const char *message, theme_colour_t colour)
     const int32_t bar_top = WIDGET_BOTTOM_BAR_TOP + 2;
     const font_t *font = &font_roboto17;
 
-    if (!fb_strip_hits(WIDGET_BOTTOM_BAR_TOP, FB_HEIGHT)) {
+    if (!fb_window_rows(WIDGET_BOTTOM_BAR_TOP - BOTTOM_SHADOW_ROWS, FB_HEIGHT)) {
         return;
     }
-    band_draw(WIDGET_BOTTOM_BAR_TOP, FB_HEIGHT - WIDGET_BOTTOM_BAR_TOP, theme_colour(THEME_COLOUR_PANEL), false);
+    bottom_band();
     draw_text(FB_WIDTH / 2, bar_top + ((FB_HEIGHT - bar_top - font->line_height) / 2), message, font,
               FONT_ALIGN_CENTER, colour);
 }
@@ -229,19 +257,19 @@ void bars_draw_keys(const char *left, const char *right)
     const font_t *font = &font_roboto17_bold;
     const int32_t text_y = bar_top + ((bar_height - font->line_height) / 2);
 
-    if (!fb_strip_hits(WIDGET_BOTTOM_BAR_TOP, FB_HEIGHT)) {
+    if (!fb_window_rows(WIDGET_BOTTOM_BAR_TOP - BOTTOM_SHADOW_ROWS, FB_HEIGHT)) {
         return;
     }
-    band_draw(WIDGET_BOTTOM_BAR_TOP, FB_HEIGHT - WIDGET_BOTTOM_BAR_TOP, theme_colour(THEME_COLOUR_PANEL), false);
+    bottom_band();
 
     if (left) {
-        draw_text(WIDGET_MARGIN, text_y, left, font, FONT_ALIGN_LEFT, THEME_COLOUR_PANEL_TEXT);
+        draw_text(WIDGET_MARGIN, text_y, left, font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
     }
 
     int32_t edge = FB_WIDTH - WIDGET_MARGIN;
 
     if (right) {
-        draw_text(edge, text_y, right, font, FONT_ALIGN_RIGHT, THEME_COLOUR_PANEL_TEXT);
+        draw_text(edge, text_y, right, font, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT);
         edge -= font_text_width(font, right) + 12;
     }
     draw_aprs_mark(edge, text_y);
@@ -250,7 +278,7 @@ void bars_draw_keys(const char *left, const char *right)
 #define TITLE_X           (WIDGET_SAFE + 6) // as the list rows' text (list_view.c)
 #define TITLE_TILE_WIDTH  24
 #define TITLE_TILE_HEIGHT 22
-#define TITLE_TILE_RADIUS 6
+#define TITLE_TILE_RADIUS WIDGET_CORNER
 
 // The title bar: the title (after the icon of the menu item that opened the screen: ui_title_icon()), the position on
 // the right
@@ -261,7 +289,7 @@ void bars_draw_title(const char *title, const char *position)
     int32_t x = TITLE_X;
     uint8_t icon = ui_title_icon();
 
-    if (!fb_strip_hits(0, WIDGET_STATUS_BAR_HEIGHT + 2)) {
+    if (!fb_window_rows(0, WIDGET_STATUS_BAR_HEIGHT + 2)) {
         return;
     }
     band_draw(0, WIDGET_STATUS_BAR_HEIGHT, theme_colour(THEME_COLOUR_PANEL), true);    // the panel, no line

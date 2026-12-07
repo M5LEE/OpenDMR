@@ -45,45 +45,54 @@ static const int16_t row_heights[ROWS] = {24, 48, 30, 30, 32, 44};
 #define FREQ_IN_X         (WIDGET_SAFE + CARD_EDGE + 8) // text on a card after its colour edge
 #define FREQ_TALL_EXTRA   22 // RX and TX taller by this each (no last heard callers): their rows 52, the cards 48
 #define FREQ_TALL_LABEL_X 26 // the frequency after "RX" / "TX", as on a slim card
+#define UNIT_RIGHT        (FB_WIDTH - WIDGET_SAFE - 8) // "MHz" ends here
 #define RECENT_ROW_HEIGHT 22
 #define RECENT_DOT_Q      12 // the dot before a caller: 3 px radius in quarter pixels
 
-// A slim card: its colour edge (green RX, red TX), the label, the frequency and "MHz" on one line
+// The colour edge and the RX / TX label of a frequency card: green RX, red TX, dimmed (as the VFO card the keys don't
+// change: a channel's frequencies are not changed here)
+static uint16_t edge_colour(bool tx)
+{
+    return card_edge_dimmed(theme_colour(tx ? THEME_COLOUR_TX : THEME_COLOUR_RX));
+}
+
+// A slim card: its colour edge, the label, the frequency and "MHz" on one line
 static void draw_frequency(int32_t y, const char *frequency, bool tx)
 {
     const font_t *font = &font_roboto20;
-    theme_colour_t colour = (tx ? THEME_COLOUR_TX : THEME_COLOUR_RX);
+    uint16_t colour = edge_colour(tx);
     int32_t text_y = y + ((FREQ_CARD_H - font->line_height) / 2);
 
-    if (!fb_strip_hits(y, y + FREQ_CARD_H)) {
+    if (!fb_window_rows(y, y + FREQ_CARD_H)) {
         return;
     }
-    card_draw(y, y + FREQ_CARD_H, CARD_RADIUS_SLIM, true, theme_colour(colour));
-    draw_text(FREQ_IN_X, y + ((FREQ_CARD_H - font_roboto12_bold.line_height) / 2), text(tx ? TEXT_UI_TX : TEXT_UI_RX),
-              &font_roboto12_bold, FONT_ALIGN_LEFT, colour);
-    draw_text(FREQ_IN_X + 26, text_y, frequency, font, FONT_ALIGN_LEFT,
+    card_draw(y, y + FREQ_CARD_H, CARD_RADIUS_SLIM, true, colour);
+    font_draw_text(FREQ_IN_X, y + ((FREQ_CARD_H - font_roboto12_bold.line_height) / 2),
+                   text(tx ? TEXT_UI_TX : TEXT_UI_RX), &font_roboto12_bold, FONT_ALIGN_LEFT, colour);
+    draw_text(FREQ_IN_X + FREQ_TALL_LABEL_X, text_y, frequency, font, FONT_ALIGN_LEFT,
               (tx ? THEME_COLOUR_TEXT_LABEL : THEME_COLOUR_TEXT));
     if (frequency[0] != '-') {
-        draw_text(FB_WIDTH - WIDGET_SAFE - 8, y + ((FREQ_CARD_H - font_roboto12.line_height) / 2), "MHz",
-                  &font_roboto12, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
+        draw_text(UNIT_RIGHT, y + ((FREQ_CARD_H - FREQ_UNIT_FONT->line_height) / 2), "MHz", FREQ_UNIT_FONT,
+                  FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
     }
 }
 
-// A taller card (no last heard callers), RX and TX the same: the label, the frequency in the channel's style
-// (freq_text.h: its last two digits small) and "MHz" on one line, centred on the card; "--" (receive only) as on a slim card
+// A taller card (no last heard callers), RX and TX the same: the label and the frequency in the channel's style
+// (freq_text.h: its last two digits small) on one line, centred on the card, "MHz" in its top right corner (as the VFO
+// screen's: on the line it reached the digits); "--" (receive only) as on a slim card
 static void draw_frequency_tall(int32_t y, int32_t h, const char *frequency, bool tx)
 {
     const freq_style_t *style = &FREQ_STYLE_CHANNEL;
-    theme_colour_t colour = (tx ? THEME_COLOUR_TX : THEME_COLOUR_RX);
+    uint16_t colour = edge_colour(tx);
     // the digits' ink centred (Saira's digits: 0.6 of its ascent high): the baseline under the middle by half of it
     int32_t baseline = y + (h / 2) + ((style->large->ascent * 3) / 10);
 
-    if (!fb_strip_hits(y, y + h)) {
+    if (!fb_window_rows(y, y + h)) {
         return;
     }
-    card_draw(y, y + h, CARD_RADIUS, true, theme_colour(colour));
-    draw_text(FREQ_IN_X, baseline - font_roboto12_bold.ascent, text(tx ? TEXT_UI_TX : TEXT_UI_RX), &font_roboto12_bold,
-              FONT_ALIGN_LEFT, colour);
+    card_draw(y, y + h, CARD_RADIUS, true, colour);
+    font_draw_text(FREQ_IN_X, baseline - font_roboto12_bold.ascent, text(tx ? TEXT_UI_TX : TEXT_UI_RX),
+                   &font_roboto12_bold, FONT_ALIGN_LEFT, colour);
     if (frequency[0] == '-') {
         draw_text(FREQ_IN_X + FREQ_TALL_LABEL_X, baseline - font_roboto20.ascent, frequency, &font_roboto20,
                   FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
@@ -91,8 +100,7 @@ static void draw_frequency_tall(int32_t y, int32_t h, const char *frequency, boo
     }
     (void)freq_text_draw(FREQ_IN_X + FREQ_TALL_LABEL_X, baseline - style->large->ascent, frequency, style,
                          (tx ? THEME_COLOUR_TEXT_LABEL : THEME_COLOUR_TEXT));
-    draw_text(FB_WIDTH - WIDGET_SAFE - 8, baseline - font_roboto12.ascent, "MHz", &font_roboto12, FONT_ALIGN_RIGHT,
-              THEME_COLOUR_TEXT_DIM);
+    draw_text(UNIT_RIGHT, y + 3, "MHz", FREQ_UNIT_FONT, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
 }
 
 void channel_panel_draw(const channel_panel_data_t *data)
@@ -136,12 +144,18 @@ void channel_panel_draw(const channel_panel_data_t *data)
 
     if (tall) {
         draw_frequency_tall(rows[ROW_RX].y, rows[ROW_RX].height - CARD_GAP, data->frequency, false);
-        draw_frequency_tall(rows[ROW_TX].y, rows[ROW_TX].height - CARD_GAP, data->tx_frequency, true);
+        if (data->scan) {
+            scan_card_draw(rows[ROW_TX].y, rows[ROW_TX].height - CARD_GAP, data->scan);
+        } else {
+            draw_frequency_tall(rows[ROW_TX].y, rows[ROW_TX].height - CARD_GAP, data->tx_frequency, true);
+        }
     } else {
         if (data->frequency && !rows[ROW_RX].removed) {
             draw_frequency(rows[ROW_RX].y, data->frequency, false);
         }
-        if (data->tx_frequency && !rows[ROW_TX].removed) {
+        if (data->scan && !rows[ROW_TX].removed) {
+            scan_card_draw(rows[ROW_TX].y, FREQ_CARD_H, data->scan);
+        } else if (data->tx_frequency && !rows[ROW_TX].removed) {
             draw_frequency(rows[ROW_TX].y, data->tx_frequency, true);
         }
     }
@@ -181,7 +195,7 @@ void channel_panel_draw(const channel_panel_data_t *data)
         int32_t detail_width;
         int32_t name_width;
 
-        if (!name || !fb_strip_hits(y - 2, y + RECENT_ROW_HEIGHT)) {
+        if (!name || !fb_window_rows(y - 2, y + RECENT_ROW_HEIGHT)) {
             continue;
         }
         draw_fill_circle(WIDGET_SAFE + 4, y + (font_roboto17.line_height / 2), RECENT_DOT_Q,

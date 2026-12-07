@@ -120,6 +120,7 @@ void transmit_on(void)
     bool wide = is_wide();
     uint32_t tx = rs.channel.tx_freq;
 
+    aprs_rx_stop(); // its recording holds the modem's work mode, which the FM transmission changes
     squelch_close();
     rx_beep_cancel();
     leds_red(true);
@@ -145,6 +146,7 @@ void transmit_off(void)
     leds_red(false);
     rs.is_transmitting = false;
     receive_on();
+    aprs_rx_update();
     post_signal();
 }
 

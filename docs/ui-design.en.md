@@ -68,7 +68,7 @@ Sizes are real screen pixels (240x320), and so are the screenshots.
 | `WARNING` | Warning: low battery, scan, timeout near | #FFC145 | #8A5600 |
 | `WHITE` | Text on the receive, transmit and warning colours | #FFFFFF | #FFFFFF |
 | `ON_ACCENT` | Text on the accent | #04111C | #FFFFFF |
-| `PANEL` | The band: status bar, list title, bottom bar | #0E2A44 | #0B3D91 |
+| `PANEL` | The band: status bar, list title | #0E2A44 | #0B3D91 |
 | `PANEL_TEXT` | Text on the band | #F4FAFF | #FFFFFF |
 | `PANEL_LABEL` | Labels on the band | #C2DEF2 | #D4E2F8 |
 
@@ -117,12 +117,14 @@ y=0   ┌───────────────────────�
       │                              │ all green when receiving; all red when transmitting, the TX icon for the bars
       │ main area, 12 px margins        │ the separators in the main area stay
       │                              │
-      │ bottom bar (band)               │ mode chip · power · bandwidth/CC, or key labels
+      │ bottom bar (raised, card colour)│ mode chip · power · bandwidth/CC, or key labels
 y=320 └──────────────────────────────┘
 ```
 
-The status bar, list titles and bottom bar are the theme's band, set apart from the main area by colour, with no
-lines. The status bar and list titles are 32 rows in every state (green or red fill no taller); transmitting, only
+The status bar and list titles are the theme's band, set apart from the main area by colour, with no lines. The
+bottom bar is raised: the card colour, lighter at the top to darker at the foot, its top row lit, a soft shadow over
+the 4 rows above it, its text in the text colours; the mode box on it is raised too (the accent lighter at the top
+to darker at the foot, its top row lit, a shadow row under it). The status bar and list titles are 32 rows in every state (green or red fill no taller); transmitting, only
 the signal bars change to the transmit icon, nothing else moves. List screens (menus, settings) have a title and position (`4/9`) at the top instead of the signal status bar.
 The main screens (channel, VFO, DMR receive, dual watch) all have the same compact S meter: one line, S value and
 segments.
@@ -134,10 +136,10 @@ segments.
 - **The colour edge (a receive green / transmit red bar on a card's left) only on frequency cards**: the VFO, channel,
   hotspot and satellite frequency cards, the channel details' frequency entry. The caller's card, the transmit
   screen's card, the dual watch's path cards and the DMR ID entry have none;
-- Card corners are cut (10 px large cards, 8 px slim ones), chips, tags and the mode box 3 px; only pills (radius half
-  the height) are round;
+- Every corner is a small 3 px cut (`WIDGET_CORNER`): cards, slim cards, chips, tags, the mode box, the icon tiles and
+  the notice; only pills (radius half the height) are round;
 - Notices (`ui_notify()`): a white box on every theme, centred, at least 180 px wide, 20 px each side of the text,
-  4 px corner cuts; the kind's round badge on top (done green, failed or transmit red, the rest blue, the icon white
+  small corner cuts; the kind's round badge on top (done green, failed or transmit red, the rest blue, the icon white
   in it), the dark text centred under it; a faint shadow on a light theme.
 
 ## 5. Screens
@@ -256,15 +258,20 @@ Dual watch, add to dual watch, channel ↔ VFO, filters, DMR filter; in the VFO 
 
 - **Event driven** (`src/ui/ui.c`): the UI task waits on an event queue (keys, knob, data changes, timers); nothing
   runs when nothing happens. Screens sit on a stack (`ui_push()` / `ui_pop()` / `ui_home()`).
-- **Screens describe what the screen is now**: each redraw draws the whole screen; `drivers/framebuffer.c` sends only
-  the rectangles that changed, as every LCD transfer is heard as a tick in the FM audio. A whole screen in RGB565
-  (150 KB) doesn't fit in RAM, so it is drawn in 5 strips of 64 rows: `draw()` is called once per strip, the drawing
-  functions write only the rows of that strip, and each strip is sent when drawn. So `draw()` only draws, it never
-  changes state, and the live values it shows (signal, calls) are read once per frame (`app/frame_values.c`), else
-  the strips could disagree. As `draw()` runs 5 times a frame, what is not in the strip is skipped whole, formatting
-  and text widths included: the shared controls (bars, chips, tags, mode box, header line, S meter, `layout_text()`)
-  check it themselves, screens use `layout_row_drawn()` per row and `fb_strip_hits()` per block; data from the SPI
-  flash (the recent callers' names) is read once per frame (`ui_frame()`).
+- **Screens describe what the screen is now**: each redraw draws the whole screen, and `drivers/framebuffer.c` finds
+  what changed by itself: the frame is first drawn with nothing written, each drawing call only going into a hash of
+  each 32 x 8 pixel tile it touches (characters by their code, Han glyphs not read from the SPI flash). The tiles
+  whose hash differs from the last frame's are drawn again, in windows around them, and only they are sent. A whole
+  screen in RGB565 (150 KB) doesn't fit in RAM: a window holds at most 64 full rows (30 KB), taller when narrower.
+  Drawing and sending the whole screen each second put a pulse on the FM transmission (the transmit timer: about 8 dB
+  over the noise at the receiver, 2026-12-05); the timer's tiles alone are not measurable, as in v0.11.0. Han glyphs
+  drawn again come from a small cache (`font_cjk.c`): a read of the SPI flash while transmitting is heard too.
+  So `draw()` only draws, it never changes state, and the live values it shows (signal, calls) are read once per
+  frame (`app/frame_values.c`), else the windows could disagree. As `draw()` runs once to hash and once per window,
+  what is not in the window is skipped whole, formatting and text widths included: the shared controls (bars, chips,
+  tags, mode box, header line, S meter, `layout_text()`) check it themselves, screens use `layout_row_drawn()` per row
+  and `fb_window_rows()` per block; data from the SPI flash (the recent callers' names) is read once per frame
+  (`ui_frame()`).
 - **Data events are merged**: one `UI_EVENT_DATA` in the queue at a time, its `what` bits added up, so a stream of
   signal changes never fills the queue and loses keys; keys and the knob redraw at once, anything else at most every
   50 ms (`UI_FRAME_MIN_MS`); the screen's timer and the queue are taken in turns.

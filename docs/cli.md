@@ -63,7 +63,8 @@ r.key('star', mod='sk1'); r.ptt(True); r.ptt(False)
 | `ptt on\|off` | ok | The PTT pressed or released |
 | `redraw` | ok | The screen drawn again (`tools/debug/fshot.py` uses it per strip) |
 | `notice LINE1 [LINE2] [KIND] [SECONDS]` | ok | A notice bubble: text ids (`src/ui/text/text.h` order), KIND `info tx ok error mail lock`, 3 s by default |
-| `aprs beacon [FREQ]` | ok / `refused` | A test APRS beacon (400 bits of HDLC flags) on the channel, or on FREQ (10 Hz) |
+| `aprs beacon [FREQ [frame]]` | ok / `refused` | A test APRS beacon (400 bits of HDLC flags; `frame`: a whole APRS frame from the radio's name, for the receiver's tests) on the channel, or on FREQ (10 Hz) |
+| `aprs rx on\|off` | ok | The APRS receiver on any FM channel (`on`), or only where the channel's APRS configuration beacons on it (`off`); in RAM |
 | `aprs position` | ok / `refused` | An APRS-over-DMR position report on the channel now |
 | `aprs gateway ID` | ok | The APRS-over-DMR gateway's DMR ID (**written to flash**) |
 | `aprs via afsk\|dmr\|both` | ok | Where positions go (**written to flash**) |

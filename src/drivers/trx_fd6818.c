@@ -112,16 +112,15 @@ static void dmr_settings_write(void)
     FD68XX_WRITE_TABLE(dmr_settings);
 }
 
-// AM as the UV-K5 firmwares (BK4819_InitAGC(true)), 0x42 and 0x2A with the "AM fix"
+// The chip's own registers as the FM table has them, AM too (the radio's own firmware leaves them in AM;
+// fd68xx_set_demod())
 static void set_demod(trx_demod_t demod)
 {
-    bool am = (demod == TRX_DEMOD_AM);
-
     fd68xx_set_demod(demod);
-    trx_spi_write(0x42, am ? 0x6F5C : 0x6F5A);
-    trx_spi_write(0x2A, am ? 0x7434 : 0x7400);
-    trx_spi_write(REG_AGC_TOP, am ? 0x0000 : 0x0019);
-    trx_spi_write(REG_AGC_THR, am ? ((50 << 7) | 32) : 0x2A38);
+    trx_spi_write(0x42, 0x6F5A);
+    trx_spi_write(0x2A, 0x7400);
+    trx_spi_write(REG_AGC_TOP, 0x0019);
+    trx_spi_write(REG_AGC_THR, 0x2A38);
 }
 
 static void set_band(uint32_t frequency)
@@ -200,6 +199,8 @@ trx_driver_t trx_fd6818 = {
     .set_volume = fd68xx_set_volume,
     .set_demod = set_demod,
     .set_bandwidth = fd68xx_set_bandwidth,
+    .am_gain_reset = fd68xx_am_gain_reset,
+    .am_gain_step = fd68xx_am_gain_step,
 
     .idle = fd68xx_idle,
     .set_band = set_band,

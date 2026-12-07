@@ -479,7 +479,7 @@ static void draw_frequency(int32_t x, int32_t right, int32_t baseline, theme_col
 
     digit_entry_format_frequency(tx.channel.tx_freq, buffer, sizeof(buffer));
     (void)freq_text_draw(x, baseline - style->large->ascent, buffer, style, colour);
-    draw_text(right, baseline - font_roboto12.ascent, "MHz", &font_roboto12, FONT_ALIGN_RIGHT,
+    draw_text(right, baseline - FREQ_UNIT_FONT->ascent, "MHz", FREQ_UNIT_FONT, FONT_ALIGN_RIGHT,
               THEME_COLOUR_TEXT_DIM);
 }
 
@@ -537,7 +537,8 @@ static void draw_refused(void)
 static void draw_timer(void)
 {
     uint32_t tot = tx.channel.tot * TOT_UNIT_S;
-    uint32_t elapsed = (tx.state == TX_ON) ? elapsed_s() : 0;
+    int32_t since = (int32_t)(ui_frame_ms() - tx.start_ms); // the frame's time: the same second in each window
+    uint32_t elapsed = ((tx.state == TX_ON) && (since > 0)) ? ((uint32_t)since / 1000) : 0;
     uint32_t seconds = (tot > 0) ? ((elapsed < tot) ? (tot - elapsed) : 0) : elapsed;
     bool warning = (tot > 0) && (seconds <= WARNING_S);
     int32_t label_y = TIMER_Y + font_roboto44_bold.ascent - font_roboto17.ascent;

@@ -1,6 +1,6 @@
 // DMR text messages (src/services/dmr_data.c, dmr_sms.c) against captured radios:
 //   gcc -I../../src/services -o sms_test sms_test.c ../../src/services/dmr_data.c ../../src/services/dmr_sms.c \
-//       ../../src/services/dmr_l2.c && ./sms_test
+//       ../../src/services/dmr_l2.c ../../src/services/crc.c && ./sms_test
 // - a TYT MD-380 receiving a TMS message from 3147092 to 99 (md380tools applet/src/dmr.c dmr_sms_arrive_hook())
 // - an AnyTone M-SMS "MOTO TEST" datagram (dmrgo v2/internal/appcapture TMS)
 // - TMS PDUs of dmrgo's and ok-dmrlib's tests; AnyTone H-SMS "HYT TEST" (dmrgo appcapture)

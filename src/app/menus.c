@@ -234,6 +234,24 @@ static const ui_custom_t caller_place = {
     .is_bool = true,
 };
 
+// P25 callers looked up in the DMR IDs and contacts, or shown by their ID (extra_options.h, #126)
+static void p25_lookup_format(char *buffer, size_t size)
+{
+    snprintf(buffer, size, "%s", text(extra_option(EXTRA_OPTION_NO_P25_ID_LOOKUP) ? TEXT_OFF : TEXT_ON));
+}
+
+static void p25_lookup_change(int direction, uint8_t modifiers)
+{
+    (void)modifiers;
+    extra_option_set(EXTRA_OPTION_NO_P25_ID_LOOKUP, direction < 0);
+}
+
+static const ui_custom_t p25_lookup = {
+    .format = p25_lookup_format,
+    .change = p25_lookup_change,
+    .is_bool = true,
+};
+
 static void recent_callers_format(char *buffer, size_t size)
 {
     snprintf(buffer, size, "%s", text(extra_option(EXTRA_OPTION_HIDE_RECENT_CALLERS) ? TEXT_OFF : TEXT_ON));
@@ -289,6 +307,23 @@ static const ui_custom_t hide_frequency = {
     .change = hide_frequency_change,
 };
 
+// The display style (extra_options.h, #368): Colour, or Classic (the controls as up to 0.11: today the S meter)
+static void style_format(char *buffer, size_t size)
+{
+    snprintf(buffer, size, "%s", text(extra_option(EXTRA_OPTION_STYLE_CLASSIC) ? TEXT_STYLE_CLASSIC : TEXT_STYLE_COLOUR));
+}
+
+static void style_change(int direction, uint8_t modifiers)
+{
+    (void)modifiers;
+    extra_option_set(EXTRA_OPTION_STYLE_CLASSIC, direction > 0);
+}
+
+static const ui_custom_t style = {
+    .format = style_format,
+    .change = style_change,
+};
+
 static const ui_item_t display_options_items[] = {
     {TEXT_BRIGHTNESS, ICONS_COUNT, UI_ITEM_NUMBER, &brightness_day, NULL},
     {TEXT_BRIGHTNESS_NIGHT, ICONS_COUNT, UI_ITEM_NUMBER, &brightness_night, NULL},
@@ -301,8 +336,10 @@ static const ui_item_t display_options_items[] = {
     {TEXT_TIMEZONE, ICONS_COUNT, UI_ITEM_CUSTOM, &timezone, NULL},
     {TEXT_TIME, ICONS_COUNT, UI_ITEM_CUSTOM, &time_shown, NULL},
     {TEXT_CALLER_PLACE, ICONS_COUNT, UI_ITEM_CUSTOM, &caller_place, NULL},
+    {TEXT_P25_ID_LOOKUP, ICONS_COUNT, UI_ITEM_CUSTOM, &p25_lookup, NULL},
     {TEXT_SHOW_RECENT_CALLERS, ICONS_COUNT, UI_ITEM_CUSTOM, &recent_callers, NULL},
     {TEXT_HIDE_FREQUENCY, ICONS_COUNT, UI_ITEM_CUSTOM, &hide_frequency, NULL},
+    {TEXT_STYLE, ICONS_COUNT, UI_ITEM_CUSTOM, &style, NULL},
     {TEXT_THEME, ICONS_COUNT, UI_ITEM_CUSTOM, &theme_item, NULL},
 };
 

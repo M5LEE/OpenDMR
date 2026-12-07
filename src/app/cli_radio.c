@@ -152,15 +152,25 @@ static void run_data(cli_args_t *args, cli_out_t *out)
 
 static const uint8_t TEST_FRAME[50] = {[0 ... 49] = 0x7E}; // a test beacon: 400 bits of HDLC flags at 1200 baud
 
-// aprs beacon [FREQ]: on the channel, or on FREQ (10 Hz), as aprs.c sends one
+// aprs beacon [FREQ [frame]]: on the channel, or on FREQ (10 Hz), as aprs.c sends one; "frame": a whole APRS frame
+// (aprs_test_frame()) instead of the flags, for the receiver's tests
 static void run_aprs_beacon(cli_args_t *args, cli_out_t *out)
 {
     int32_t frequency = 0;
+    bool frame = (args->count == 2) && (strcmp(args->word[1], "frame") == 0);
 
-    if ((args->count > 1) || ((args->count == 1) && !cli_number(out, args->word[0], 0, 0x7FFFFFFF, &frequency))) {
-        if (args->count > 1) {
-            cli_error(out, "args");
-        }
+    if ((args->count > 2) || ((args->count == 2) && !frame)) {
+        cli_error(out, "args");
+        return;
+    }
+    if ((args->count >= 1) && !cli_number(out, args->word[0], 0, 0x7FFFFFFF, &frequency)) {
+        return;
+    }
+    if (frame) {
+        const uint8_t *bits;
+        uint16_t count = aprs_test_frame(&bits);
+
+        reply_accepted(out, radio_aprs_send(bits, count, false, (uint32_t)frequency) != 0);
         return;
     }
     reply_accepted(out, radio_aprs_send(TEST_FRAME, 400, false, (uint32_t)frequency) != 0);
@@ -209,6 +219,20 @@ static void run_aprs_via(cli_args_t *args, cli_out_t *out)
     cli_error(out, "args");
 }
 
+// aprs rx on|off: the APRS receiver on any FM channel (on) or only where the channel's configuration wants it (off);
+// in RAM (radio.h radio_aprs_receive())
+static void run_aprs_rx(cli_args_t *args, cli_out_t *out)
+{
+    bool on = (args->count == 1) && (strcmp(args->word[0], "on") == 0);
+
+    if ((args->count != 1) || (!on && (strcmp(args->word[0], "off") != 0))) {
+        cli_error(out, "args");
+        return;
+    }
+    radio_aprs_receive(RADIO_APRS_RX_CABLE, on);
+    cli_ok(out);
+}
+
 /* ---- Text messages ---- */
 
 // sms format N: the DMR text messages' format (dmr_sms.h DMR_SMS_x)
@@ -255,6 +279,7 @@ const cli_command_t cli_radio_commands[] = {
     {"aprs position", "", run_aprs_position},
     {"aprs gateway", "", run_aprs_gateway},
     {"aprs via", "", run_aprs_via},
+    {"aprs rx", "", run_aprs_rx},
     {"sms format", "", run_sms_format},
     {"sms send", "", run_sms_send},
     {"data", "", run_data},

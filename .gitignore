@@ -1,4 +1,4 @@
-toolchain/
+/toolchain/
 tools/fonts/build/
 __pycache__/
 dist/
@@ -8,4 +8,6 @@ ysf/data/
 ysf/c/*.exe
 dstar/data/
 dstar/c/*.exe
+tools/aprs/data/
+tools/aprs/c/*.exe
 

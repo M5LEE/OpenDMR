@@ -31,7 +31,7 @@
 | `freertos/`、`freertos/portable/CK803/` | 内核 | FreeRTOS 内核、CK803 移植层 |
 | `config/` | 配置 | FreeRTOSConfig.h |
 | `hal/` | 硬件抽象 | hw.h（寄存器、引脚）、hal.h（函数）、clock、gpio（含开机时的引脚设置）、delay、irq（中断表、异常）、systick（FreeRTOS 节拍）、newlib（libc 的系统调用）、util.h |
-| `drivers/` | 驱动 | panel（屏幕初始化、总线和总线锁）、framebuffer（真彩，按 64 行一条分 5 条画，每条只送变化的部分）、uart、spi0、flash（25Q128，7 MB 窗口）、adc、rtc（I2C2）、keys（键盘、侧键、PTT）、rotary、leds、backlight |
+| `drivers/` | 驱动 | panel（屏幕初始化、总线和总线锁）、framebuffer（真彩；每帧先空画一遍按 32 × 8 像素格子算哈希，只重画、只送变了的格子）、uart、spi0、flash（25Q128，7 MB 窗口）、adc、rtc（I2C2）、keys（键盘、侧键、PTT）、rotary、leds、backlight |
 | `graphics/`、`graphics/fonts/`、`graphics/themes/` | 图形 | font（西文字体）、font_cjk（中文字库，第 5 步）、draw（图元）、icons、theme（主题的各种颜色，自动按时间选深浅）、themes（一个主题一个文件，themes.c 登记）、字体数据 |
 | `ui/` | 界面框架 | ui（事件、UI 任务、界面栈，见 [ui-design.md](ui-design.md) 第 6 节）、list（表描述的列表界面，各菜单记住位置）、codeplug_text（GB2312 名字 → UTF-8） |
 | `ui/text/` | 文字 | text.h / text_en.c / text_keys.c 由 `tools/text/gen_text.py` 从 en.json 生成；别的语言来自 CPS 写入的语言文件（services/language.c） |
@@ -112,7 +112,7 @@ RAM 已经很紧（原固件 bss 约 145 KB）。任务栈大小要按实测的�
 
 1. **FM 音频不走 HR_C7000 基带，和原厂一样**：接收时音频开关 0x2F（引脚表 "Switch audio PWM/FD6818"）拉高，喇叭直接接 FD6818 的音频输出；发射时只用 FD6818 自己的话筒通路，基带不开 FM 发射（FM_PTT = 0）。音频一旦经过基带（codec ADC、DAC），CPU、Flash、LCD 的总线活动和 GPS 模块的干扰都会被听到——原固件上"总线活动会被听到"的所有问题都是这个原因（2026-11-04，靠给原厂固件打补丁读出它收发时的寄存器才找到）。按原厂走以后，不需要为降噪把代码放进 RAM、限制刷屏或在发射时固定 LCD 数据线，这些都已撤掉并逐项试听过。
 2. **DMR 发射时注意 LCD 的 DB6/DB7**：这两根线的焊球紧挨着 Codec 的话筒输入（A12/B12）。DMR 的话筒经过 Codec，原固件在 FM 发射时听到过它们翻转的咔声（当时 FM 也错走了 Codec）。做 DMR 发射时实测，需要的话从 git 历史取回固定这两根线的做法（6a855ea 之前的 `fb_hold_data_lines_begin/end`）。
-3. **屏幕送什么只由帧缓冲决定**：界面每次完整重画，由帧缓冲比较出哪些地方变了再送；界面代码不记录“哪里要重画”。屏幕按条带画，一帧调用 5 次 `draw()`，所以 `draw()` 只画不改状态（`docs/ui-design.md`）。
+3. **屏幕送什么只由帧缓冲决定**：界面每次完整重画，由帧缓冲比较出哪些格子变了，只重画、只送这些格子；界面代码不记录“哪里要重画”。一帧调用多次 `draw()`（空画一次，每个窗口一次），所以 `draw()` 只画不改状态（`docs/ui-design.md`）。整屏重画、整屏送出会在 FM 发射里留下脉冲（2026-12-05 实测，见下面的历史：DB6/DB7 紧挨话筒输入）。
 4. **HR_C7000 中断里不能等节拍**。
 5. **写频线上的请求会屏蔽 PTT 1 秒**（`cpsLinkBusy`）：线上的字节会被误读成耳机插孔的 PTT。调试时不要持续轮询。
 6. **FD6818 在 DMR 下寄存器 0x43 = 0x4048**，接收音量用工厂校准值等，见 `firmware/dh4570_IAP` 各处注释和提交记录。

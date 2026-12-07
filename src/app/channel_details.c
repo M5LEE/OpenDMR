@@ -928,7 +928,7 @@ static void draw_entry(int item)
     if (id) {
         digit_entry_draw(&entry, x, card_y + 10); // roboto44: the digits' baseline 51 rows down the card
     } else {
-        draw_text(FB_WIDTH - WIDGET_SAFE - 8, card_y + 3, "MHz", &font_roboto12, FONT_ALIGN_RIGHT,
+        draw_text(FB_WIDTH - WIDGET_SAFE - 8, card_y + 3, "MHz", FREQ_UNIT_FONT, FONT_ALIGN_RIGHT,
                   THEME_COLOUR_TEXT_DIM);
         (void)digit_entry_draw_freq(&entry, x, card_y + 51 - FREQ_STYLE_VFO.large->ascent, &FREQ_STYLE_VFO);
     }

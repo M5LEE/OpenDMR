@@ -242,7 +242,7 @@ static void draw(void)
 
     if ((pin.step == STEP_ENTER) && waiting()) {
         snprintf(buffer, sizeof(buffer), text(TEXT_UI_PIN_WAIT),
-                 (unsigned)(((wait_until_ms - systime_get_ms()) + 999) / 1000));
+                 (unsigned)(((wait_until_ms - ui_frame_ms()) + 999) / 1000));
         hint = buffer;
         colour = THEME_COLOUR_WARNING;
     } else if (pin.message != TEXT_COUNT) {

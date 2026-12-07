@@ -71,27 +71,60 @@ Users: download the package from [Releases](../../releases) and follow the
    The default branch is `develop`, where development goes on; for the source of the releases add `-b main` (or
    `-b v<version>`). In a clone made without `--recursive`: `git submodule update --init` in the root.
 
-2. The toolchain (not in the repository): **Xuantie-800 GCC 13.3.0 (csky-elfabiv2)**, part of the C-Sky Development
-   Suite (CDS) 5.2.21: download it (after registering) from
-   <https://www.xrvm.cn/community/download?versionId=4498138066258563072>. Put the MinGW folder of the CDS into
-   `toolchain/` in the repository root, so that there are `toolchain/MinGW/csky-elfabiv2-tools/bin` and
-   `toolchain/MinGW/msys/1.0/bin` (make).
+2. The toolchain (not in the repository): **GNU GCC 13.3.0 + binutils 2.42 + newlib 4.2.0 (csky-elfabiv2)**, built
+   from the GNU sources by [tools/toolchain/build.sh](tools/toolchain/build.sh) (the source archives are checked
+   against their SHA-256).
 
-   `make` checks that the image is CK803S code and stops with an error otherwise (`make check-cpu`): a toolchain
-   without the `csky-elfabiv2-gcc` driver loses `-mcpu` and the multilib, links the ck810 libc and the radio does not
-   boot. `ALLOW_WRONG_CPU=1` turns the check into a warning, for a deliberate other target.
+   - Windows: download `csky-gnu-win64.zip` from
+     [Releases](https://github.com/va3bpf/OpenDMR/releases/tag/toolchain-gcc-13.3.0) (or build it on Linux / WSL with
+     [tools/toolchain/build-windows.sh](tools/toolchain/build-windows.sh)) and unpack it in the repository root, so
+     that there is `toolchain/csky-gnu-win64/bin`. make comes from MSYS2 (<https://www.msys2.org>): `pacman -S make`
+     in an MSYS2 shell.
+   - Linux / WSL (x86_64, glibc 2.34 or newer, e.g. Ubuntu 22.04): download `csky-gnu-linux-x86_64.tar.xz` from the
+     same release, `tar xf csky-gnu-linux-x86_64.tar.xz -C ~ && mv ~/csky-gnu-linux-x86_64 ~/csky-gnu`. Or build it:
+     `sudo apt install build-essential texinfo bison flex libgmp-dev libmpfr-dev libmpc-dev wget xz-utils`, then
+     `tools/toolchain/build.sh` (about 45 minutes with 8 cores), installed in `~/csky-gnu`.
 
-3. Put those two on the PATH and run `make` in `src/`:
+   Both give the same firmware, byte for byte. `make` checks that the image is CK803S code and stops with an error
+   otherwise (`make check-cpu`): a toolchain without the `csky-elfabiv2-gcc` driver loses `-mcpu` and the multilib,
+   links the ck810 libc and the radio does not boot. `ALLOW_WRONG_CPU=1` turns the check into a warning, for a
+   deliberate other target.
+
+3. Put the toolchain and make on the PATH and run `make` in `src/`:
 
    ```powershell
-   $env:PATH = "$PWD\toolchain\MinGW\csky-elfabiv2-tools\bin;$PWD\toolchain\MinGW\msys\1.0\bin;$env:PATH"
+   $env:PATH = "$PWD\toolchain\csky-gnu-win64\bin;C:\msys64\usr\bin;$env:PATH"
    cd src; make
    ```
+
+   Linux / WSL: `cd src && make CROSS=~/csky-gnu/bin/csky-elfabiv2-`.
 
 The output is `src/build/opendmr.bin` (and `.elf`, `.map`, and `opendmr_BFUV32.bin` with the header of the stock
 update mode). The vocoder is built straight from `vocoder/c/ambe/` by `src/Makefile`. The Chinese font file:
 `py tools/fonts/mkfont_pack.py` → `tools/fonts/build/cjk.bin`; languages and fonts are written by the CPS
 (or `tools/lang/lang_tool.py`), see [docs/i18n.en.md](docs/i18n.en.md).
+
+## Testing
+
+The tests in `tests/` build the C test programs with the PC's gcc and run them; no radio is needed and nothing is
+written in the repository.
+
+1. Once: `py -3 -m pip install pytest numpy`, and a gcc for the PC: MSYS2 (<https://www.msys2.org>), then in its UCRT64
+   shell `pacman -S mingw-w64-ucrt-x86_64-gcc` (`C:\msys64\ucrt64\bin\gcc.exe` is found by itself; `$env:GCC` to use
+   another gcc). Ubuntu: `sudo apt install gcc python3-pytest python3-numpy`; macOS: `xcode-select --install`.
+
+2. In the repository root:
+
+   ```powershell
+   py -3 -m pytest                    # every test (Linux, macOS: python3 -m pytest)
+   py -3 -m pytest -k sms             # only the ones whose name has "sms"
+   py -3 -m pytest tests\firmware     # only one folder
+   ```
+
+A test that cannot run here (no gcc, no numpy, the `p25` submodule not checked out) is skipped, and the summary at
+the end says what is missing and how to install it. With `$env:OPENDMR_REQUIRE = "all"` (or a list such as
+`gcc,numpy`) these are failures instead, for a CI run that must not pass by skipping. The scripts such as
+`tools\radio_fsm\run.py` still work on their own.
 
 ## Flashing (development)
 

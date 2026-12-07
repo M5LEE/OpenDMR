@@ -59,7 +59,6 @@
 #include "nxdn_radio.h"
 #include "ui.h"
 #include "last_heard.h"
-#include "dmr_ids.h"
 #include "flash.h"
 #include "dmr_compat.h"
 #include "voice_play.h"
@@ -143,14 +142,12 @@ uint32_t nxdn_call_tg_or_pc(const nxdn_call_t *c)
 static void call_publish(void)
 {
     uint32_t tg_or_pc = nxdn_call_tg_or_pc(&call);
-    char text[LAST_HEARD_TEXT_SIZE];
 
     if ((call.active == published.active) && (call.src == published.src) && (tg_or_pc == published.tg_or_pc)) {
         return;
     }
     if (call.active && (call.src != 0) && ((call.src != published.src) || (tg_or_pc != published.tg_or_pc))) {
-        dmr_ids_caller_text(call.src, text, sizeof(text));
-        last_heard_add(call.src, tg_or_pc, LAST_HEARD_TS_NXDN, text[0] ? text : NULL);
+        last_heard_add(call.src, tg_or_pc, LAST_HEARD_TS_NXDN, NULL); // its own IDs: not in the DMR IDs
     }
     published.active = call.active;
     published.src = call.src;

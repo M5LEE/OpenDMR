@@ -188,6 +188,16 @@ static void set_rx_tone(uint16_t tone)
     fd68xx_set_rx_tone(tone);
 }
 
+// The DCS polarity bit (0x51 bit 13) works the other way round on transmit: the stock firmware (NRFB.01.050,
+// 0x300E4B6) writes 0xA000 for a normal code and 0x8000 for an inverted one; receive as the FD6818 (#375)
+static void set_tx_tone(uint16_t tone)
+{
+    if ((tone != CODEPLUG_CSS_NONE) && (tone & TONES_DCS)) {
+        tone ^= TONES_DCS_INVERTED;
+    }
+    fd68xx_set_tx_tone(tone);
+}
+
 trx_driver_t trx_fd6818b = {
     .name = "FD6818B",
     .id = 0x4829,
@@ -204,6 +214,8 @@ trx_driver_t trx_fd6818b = {
     .set_volume = fd68xx_set_volume,
     .set_demod = set_demod,
     .set_bandwidth = fd68xx_set_bandwidth,
+    .am_gain_reset = fd68xx_am_gain_reset,
+    .am_gain_step = fd68xx_am_gain_step,
 
     .idle = fd68xx_idle,
     .set_band = set_band,
@@ -228,6 +240,6 @@ trx_driver_t trx_fd6818b = {
     .af_out = fd68xx_af_out,
     .read_signal = fd68xx_read_signal,
     .set_rx_tone = set_rx_tone,
-    .set_tx_tone = fd68xx_set_tx_tone,
+    .set_tx_tone = set_tx_tone,
     .rx_tone_detected = fd68xx_rx_tone_detected,
 };

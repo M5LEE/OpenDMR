@@ -228,6 +228,7 @@ bool afrx_start(const afrx_ops_t *ops)
     vTaskDelay(pdMS_TO_TICKS(5));
     overlay_claim(ops->overlay);
     tx_want = false;
+    data_want = false; // a request left by the receiver before (dmr_soft.c: waiting for its repeater) is not this one's
     current = ops;
     receive_again(ops);
     running = true;

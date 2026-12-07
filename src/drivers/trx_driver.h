@@ -71,6 +71,8 @@ typedef struct {
     void (*set_volume)(uint8_t rx_volume);
     void (*set_demod)(trx_demod_t demod);
     void (*set_bandwidth)(trx_bandwidth_t bandwidth);
+    void (*am_gain_reset)(void);
+    uint8_t (*am_gain_step)(void);
 
     /* Frequency, receive, transmit */
     void (*idle)(void); // neither receive nor transmit, the audio muted

@@ -833,6 +833,10 @@ static bool handle_key(const ui_event_t *ev)
         case SCAN_KEY_STOPPED:
             (void)keymap_action(ev, KEYMAP_SCREEN_CHANNEL); // keeps the side key state
             return true;
+        case SCAN_KEY_AGAIN:
+            (void)keymap_action(ev, KEYMAP_SCREEN_CHANNEL);
+            scan_begin(scan.direction);
+            return true;
         default:
             break;
     }
@@ -924,7 +928,15 @@ static bool handle(const ui_event_t *ev)
 
     switch (ev->type) {
         case UI_EVENT_ROTARY:
-            scan_stop(&scan);
+            switch (scan_rotary(&scan, ev->steps)) {
+                case SCAN_KEY_USED:
+                    return true;
+                case SCAN_KEY_AGAIN:
+                    scan_begin(scan.direction);
+                    return true;
+                default:
+                    break;
+            }
             if (zone_size() > 0) {
                 channel_changed((((position + ev->steps) % zone_size()) + zone_size()) % zone_size());
             }
@@ -932,8 +944,11 @@ static bool handle(const ui_event_t *ev)
         case UI_EVENT_KEY_PRESS:
         case UI_EVENT_KEY_REPEAT:
         case UI_EVENT_KEY_LONG:
-        case UI_EVENT_KEY_RELEASE:
-            return handle_key(ev);
+        case UI_EVENT_KEY_RELEASE: {
+            bool card = scan_card_shown(&scan);
+
+            return handle_key(ev) || (card != scan_card_shown(&scan)); // a key took the scan's card away
+        }
         case UI_EVENT_TIMER: {
             bool redraw = false;
 
@@ -944,6 +959,7 @@ static bool handle(const ui_event_t *ev)
             }
             if (scan.active) {
                 redraw = scan_step();
+                redraw = scan_view_changed(&scan) || redraw;
                 if (scan.active) {
                     ui_timer_start(SCAN_TICK_MS);
                 }
@@ -972,9 +988,10 @@ static const char *power_text(void)
 {
     int power = (channel.libre_dmr_power != 0) ? (channel.libre_dmr_power - 1) : settings.tx_power_level;
 
-    return (codeplug_mode_can_transmit(channel.mode) && codeplug_frequency_can_transmit(channel.tx_freq))
+    return (codeplug_mode_can_transmit(channel.mode) && codeplug_frequency_can_transmit(channel.tx_freq) &&
+            !codeplug_channel_rx_only(&channel))
                ? bars_power_label((power < 10) ? power : 9)
-               : text(TEXT_RX_ONLY); // AM, USB, LSB; the aviation band
+               : text(TEXT_RX_ONLY); // AM, USB, LSB; the aviation band; Rx Only set; a P25 control channel
 }
 
 static void draw(void)
@@ -991,7 +1008,10 @@ static void draw(void)
     char cc_text[16];
     char detail[24];
     char squelch[24];
-    uint32_t now = systime_get_ms();
+    scan_card_t scan_card;
+    char scan_title[32];
+    char scan_right[24];
+    uint32_t now = ui_frame_ms();
     dmr_call_t call;
     p25_call_t p25;
     nxdn_call_t nxdn;
@@ -1036,11 +1056,15 @@ static void draw(void)
     status.scanning = scan.active;
 
     format_names(zone_text, sizeof(zone_text), name, sizeof(name));
-    if (scan.active && scan_skipped_channels.count) { // nuisance delete: how many are left out
-        size_t n = strlen(zone_text);
-
-        snprintf(&zone_text[n], sizeof(zone_text) - n, "  %s %u", text(TEXT_SCAN_SKIPPED),
-                 (unsigned)scan_skipped_channels.count);
+    // the scan's card instead of the TX frequency: its state, how many are left out (nuisance delete)
+    if (scan_card_shown(&scan)) {
+        scan_card_fill(&scan, &scan_card, scan_title, sizeof(scan_title));
+        if (scan_skipped_channels.count) {
+            snprintf(scan_right, sizeof(scan_right), "%s %u", text(TEXT_SCAN_SKIPPED),
+                     (unsigned)scan_skipped_channels.count);
+            scan_card.right = scan_right;
+        }
+        panel.scan = &scan_card;
     }
     if (direct_channel > 0) {
         snprintf(name, sizeof(name), "-> %d", direct_channel);
@@ -1173,12 +1197,9 @@ static void draw(void)
         }
     }
 
-    // The last heard callers, only on DMR and P25 channels and only of that protocol (a P25 entry has no timeslot).
-    // The line above is the channel's TX contact, so each row carries the caller's own TG (or PC).
-    if (!extra_option(EXTRA_OPTION_HIDE_RECENT_CALLERS) &&
-        ((channel.mode == CODEPLUG_MODE_DMR) || (channel.mode == CODEPLUG_MODE_P25))) {
-        bool p25 = (channel.mode == CODEPLUG_MODE_P25);
-
+    // The last heard callers on a digital channel, only of its mode. The line above is the channel's TX contact, so
+    // each row carries the caller's own TG (or PC); a callsign mode's (M17, YSF, D-STAR) its destination.
+    if (!extra_option(EXTRA_OPTION_HIDE_RECENT_CALLERS) && codeplug_mode_is_digital(channel.mode)) {
         // read and formatted once per frame (ui_frame()), not in each strip: the callers' names come from the ID
         // database in the SPI flash
         if ((recent_frame != ui_frame()) || !recent_valid) {
@@ -1189,13 +1210,16 @@ static void draw(void)
                 if (!last_heard_get(i, &recent_entry)) {
                     break;
                 }
-                if (p25 ? (recent_entry.timeslot != LAST_HEARD_TS_UNKNOWN) : (recent_entry.timeslot > 1)) {
-                    continue; // only the callers of the channel's protocol (DMR: a timeslot; not NXDN's)
+                if (last_heard_mode(&recent_entry) != channel.mode) {
+                    continue;
                 }
                 last_heard_format_caller(&recent_entry, recent_name[recent_found], sizeof(recent_name[recent_found]));
                 last_heard_format_elapsed(&recent_entry, now, recent_when[recent_found],
                                           sizeof(recent_when[recent_found]));
-                if ((recent_entry.tg_or_pc >> 24) == LAST_HEARD_PC_FLAG) {
+                if (last_heard_is_callsign(&recent_entry)) {
+                    snprintf(recent_detail[recent_found], sizeof(recent_detail[recent_found]), "%s",
+                             recent_entry.called);
+                } else if ((recent_entry.tg_or_pc >> 24) == LAST_HEARD_PC_FLAG) {
                     snprintf(recent_detail[recent_found], sizeof(recent_detail[recent_found]), "%s", text(TEXT_PC));
                 } else {
                     snprintf(recent_detail[recent_found], sizeof(recent_detail[recent_found]), "%s %lu",

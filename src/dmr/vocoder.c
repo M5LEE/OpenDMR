@@ -130,6 +130,8 @@ void overlay_use(int which)
         overlay = OVERLAY_M17;
     } else if (which == OVERLAY_AMBE) {
         vocoder_load();
+    } else if (which == OVERLAY_APRS) {
+        overlay = OVERLAY_APRS; // nothing to load: the RAM is the APRS receiver's (its state set up by itself)
     }
 }
 

@@ -41,7 +41,7 @@
 #define ROW_RIGHT    (FB_WIDTH - WIDGET_SAFE - 8)
 #define TILE_WIDTH   26
 #define TILE_HEIGHT  24
-#define TILE_RADIUS  7
+#define TILE_RADIUS  WIDGET_CORNER
 #define TILE_GAP     10 // after the tile
 #define ARROW_W      5  // a chevron: 5 wide, 9 high
 #define ARROW_GAP    6  // between a chevron and the value
@@ -188,8 +188,14 @@ static int32_t value_width(const list_view_row_t *data, const font_t *font)
 
 void list_view_draw_row(int32_t row, const list_view_row_t *data)
 {
+    if ((row >= 0) && (row < LIST_VIEW_ROWS)) {
+        list_view_draw_row_at(LIST_VIEW_TOP + (row * LIST_VIEW_ROW_HEIGHT), data, row < (LIST_VIEW_ROWS - 1));
+    }
+}
+
+void list_view_draw_row_at(int32_t y, const list_view_row_t *data, bool separator)
+{
     const font_t *font = &font_roboto20;
-    int32_t y = LIST_VIEW_TOP + (row * LIST_VIEW_ROW_HEIGHT);
     int32_t text_y = y + ((LIST_VIEW_ROW_HEIGHT - font->line_height) / 2);
     int32_t x = ROW_X;
     theme_colour_t name_colour = (data->dimmed ? THEME_COLOUR_TEXT_DIM : THEME_COLOUR_TEXT);
@@ -201,12 +207,8 @@ void list_view_draw_row(int32_t row, const list_view_row_t *data)
     arrows = arrows && !level_arrows;
     int on = (data->is_bool && (data->cursor <= 0)) ? switch_value(data->value) : -1; // a bool: a switch
 
-    if ((row < 0) || (row >= LIST_VIEW_ROWS)) {
-        return;
-    }
-
     draw_row_box(y, LIST_VIEW_ROW_HEIGHT, data->selected,
-                 ((data->icon < ICONS_COUNT) ? (ROW_X + TILE_WIDTH + TILE_GAP) : ROW_X), (row < (LIST_VIEW_ROWS - 1)));
+                 ((data->icon < ICONS_COUNT) ? (ROW_X + TILE_WIDTH + TILE_GAP) : ROW_X), separator);
 
     if (data->icon < ICONS_COUNT) {
         x = draw_tile(x, y, LIST_VIEW_ROW_HEIGHT, data->icon);

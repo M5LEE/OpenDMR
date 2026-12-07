@@ -48,12 +48,16 @@
 // ---- Cards (card.c): the true colour style (docs/ui-design.md) ----
 // The case's bezel may hide up to WIDGET_SAFE px on the left and right: nothing that must be seen nearer the edges
 #define WIDGET_SAFE        10
-#define CARD_RADIUS        10
-#define CARD_RADIUS_SLIM   8 // a slim card's (a frequency on one line)
+#define WIDGET_CORNER      3 // every corner cut: the cards, chips, tags, the mode box, the tiles, the notice
+#define CARD_RADIUS        WIDGET_CORNER
+#define CARD_RADIUS_SLIM   WIDGET_CORNER // a slim card's (a frequency on one line)
 #define CARD_EDGE          8 // the colour edge on a card's left (receive, transmit, the selected path)
 #define WIDGET_CHIP_HEIGHT 24
 
 // A card over rows [y0, y1) between the safe margins; edge: its colour edge (native colour), or none
+// The display style (Display options, #368): classic (the controls as up to 0.11), else colour; each control that
+// has both asks it
+bool widgets_classic(void);
 void card_draw(int32_t y0, int32_t y1, int32_t radius, bool has_edge, uint16_t edge);
 // The same at any x and width (a bubble, a box on a page)
 void card_box_draw(int32_t x, int32_t y, int32_t w, int32_t h, int32_t radius, bool has_edge, uint16_t edge);
@@ -81,6 +85,29 @@ void card_draw_faded(int32_t y0, int32_t y1, int32_t radius, bool has_edge, uint
 #define CARD_EDGE_DIM 160 // of 256: the edge of a card not selected toward the card's face
 // An edge colour dimmed: the card of the two that the keys don't change (the VFO's receive or transmit frequency)
 uint16_t card_edge_dimmed(uint16_t edge);
+
+// A banner above the bottom bar (ui_notify_banner()): a white card, a blue badge with a map pin, title bold on the
+// left, right in blue on the right (whole), line dim under them; each cut to its room
+void card_banner_draw(const char *title, const char *right, const char *line);
+
+// A card y .. y + h - 1 with a compass on the left, its arrow to bearing (degrees, 0 north), distance large on the
+// right and direction under it (an APRS station: aprs_station.c)
+void compass_card_draw(int32_t y, int32_t h, uint16_t bearing, const char *distance, const char *direction);
+// A card y0 .. y1 - 1 with text wrapped on its lines (at a space when the line has one, else at any character), as
+// many as fit; the rest left out
+void note_card_draw(int32_t y0, int32_t y1, const char *text);
+// The scan's card (channel and VFO screens, instead of the TX frequency): its colour edge and title, an arrow after
+// the title (the direction), the keys' hint under it after up / down marks, a text on the right of the title line, the
+// time left of a pause along its foot. Lower than 40 px: the title line only
+typedef struct {
+    theme_colour_t colour; // the edge and the title
+    const char *title;
+    int8_t arrow;       // after the title: 1 up, -1 down, 0 none
+    const char *hint;   // NULL: none
+    const char *right;  // NULL: none
+    int16_t bar;        // the time left, 0 - 1000; -1: none
+} scan_card_t;
+void scan_card_draw(int32_t y, int32_t h, const scan_card_t *card);
 // A chip (a rounded label on a tint of colour) at x, y; strong: the text (and icon) in colour, else in the label
 // colour. Returns the x after it and its gap. icon: ICONS_COUNT for none
 int32_t chip_draw(int32_t x, int32_t y, const char *text, const font_t *font, theme_colour_t colour, bool strong);
@@ -157,6 +184,7 @@ typedef struct {
     uint8_t removed; // CHANNEL_PANEL_x rows left out (an option hides them): their room goes to the name
     const char *frequency;    // receive, e.g. "438.50000" ("MHz" and the RX label drawn after)
     const char *tx_frequency; // transmit, e.g. "433.50000", or "--" (receive only); NULL: no line
+    const scan_card_t *scan;  // the scan's card in the transmit frequency's place; NULL: none
     icons_id_t line_icon;  // ICONS_COUNT: none (no line either, unless line_right)
     const char *line_text;
     const char *line_detail; // after line_text, in the label colour; NULL: none
@@ -227,6 +255,8 @@ void s_meter_set_signal(s_meter_data_t *data, int dbm);
 void s_meter_draw(int32_t y, const s_meter_data_t *data);
 // The bar alone, w x h at x, y, on what is under it (a card: the dual watch's paths)
 void s_meter_draw_bar(int32_t x, int32_t y, int32_t w, int32_t h, const s_meter_data_t *data);
+// The bar upright, lit from the bottom (the satellite pass: beside the satellite's look)
+void s_meter_draw_column(int32_t x, int32_t y, int32_t w, int32_t h, const s_meter_data_t *data);
 
 // ---- List: title bar, rows of an icon, a name and a value (menus, settings) ----
 #define LIST_VIEW_ROWS       7 // rows on the screen, the selected one in the middle (OpenGD77 menus)
@@ -254,6 +284,8 @@ typedef struct {
 } list_view_row_t;
 
 void list_view_draw_row(int32_t row, const list_view_row_t *data);  // row 0 (top) .. LIST_VIEW_ROWS - 1
+// The same row at y (rows y .. y + LIST_VIEW_ROW_HEIGHT - 1) on a screen of its own layout; separator: the line under
+void list_view_draw_row_at(int32_t y, const list_view_row_t *data, bool separator);
 // The swatch of a row in any colour (native format), drawn after the row
 void list_view_fill_swatch(int32_t row, uint16_t colour);
 // Two-line row: name, sub under it, value right aligned on the middle; rows y .. y + LIST_VIEW_ROW2_HEIGHT - 1
@@ -299,6 +331,7 @@ typedef struct {
 extern const freq_style_t FREQ_STYLE_VFO;     // "433.50000": "433.500" large, "00" small
 extern const freq_style_t FREQ_STYLE_CHANNEL; // "462.66250": "462.662" (30 px), "50" small (the channel screen)
 extern const freq_style_t FREQ_STYLE_DUAL_WATCH; // all 17 px: RX and TX on one line of a path's card
+#define FREQ_UNIT_FONT (&font_roboto14) // the "MHz" on the frequency cards (12 px was hard to read)
 // The width of text's first at characters (where the character at starts)
 int32_t freq_text_width(const freq_style_t *style, const char *text, size_t at);
 // From x, y the large font's line top (the small on its baseline); returns the x after it

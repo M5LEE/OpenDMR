@@ -31,6 +31,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "codeplug.h"
 
 // APRS position beacons (aprs.c, from the main firmware's functions/aprs.c): the AX.25 UI frame of the channel's APRS
 // configuration (CPS), its position from the GPS or fixed, sent as AFSK by the radio task. The mode is the APRS
@@ -40,6 +41,7 @@
 void aprs_tick(void);   // the input task, each pass
 bool aprs_is_active(void); // beaconing on (SK1 + 1), not suspended
 void aprs_toggle(void); // SK1 + 1: beaconing on / off (aprsBeaconingToggles())
+uint16_t aprs_test_frame(const uint8_t **frame); // a test frame (cli), its bits
 void aprs_send(void);   // SK1 + 3 or the menu's "send now": a beacon now, in any mode but OFF
 void aprs_after_ptt(void); // a transmission of the PTT ended (the PTT mode)
 // The satellite screen (#55), as OpenGD77: a beacon now through the satellite's digipeater, with the APRS
@@ -47,6 +49,12 @@ void aprs_after_ptt(void); // a transmission of the PTT ended (the PTT mode)
 // satellite's APRS uplink, Doppler corrected); in any beaconing mode. An error tone when there is no configuration of
 // that name, no position, or the radio refused it
 void aprs_send_satellite(const char *name);
+// The APRS configuration named name (as the satellite screen names them): its index 1 .., 0 none; *config filled
+int aprs_config_find(const char *name, codeplug_aprs_config_t *config);
+// call ("BG8AM-9") is the one this radio's beacons go out with (its name, the configuration's SSID)
+bool aprs_is_own(const char *call);
+// The frequency a configuration's beacons go on (10 Hz), 0: the channel's own
+uint32_t aprs_config_frequency(const codeplug_aprs_config_t *c);
 bool aprs_is_sending(void); // a beacon asked or with the radio task (the satellite screen doesn't retune meanwhile)
 
 // The cable command line (app/cli.c) reports why a manual beacon was or was not sent. Bits of flags: 0 enabled,

@@ -74,6 +74,23 @@ static sms_t msg; // the message shown (512 octets: not on the UI task's stack)
 
 /* ---- shared ---- */
 
+// A message not taken: on a DMR or M17 channel the PTT's reason (tx_screen.c), else no such channel
+static void refused(void)
+{
+    codeplug_channel_t channel;
+    bool digital =
+        radio_get_channel(&channel) && ((channel.mode == CODEPLUG_MODE_DMR) || (channel.mode == CODEPLUG_MODE_M17));
+    radio_tx_check_t why = digital ? radio_tx_check() : RADIO_TX_NO_CHANNEL;
+
+    ui_key_beep(SOUND_ERROR);
+    ui_notify(TEXT_SMS,
+              (why == RADIO_TX_RX_ONLY)       ? TEXT_RX_ONLY
+              : (why == RADIO_TX_OUT_OF_BAND) ? TEXT_OUT_OF_BAND
+              : (why == RADIO_TX_RF_NO_LOCK)  ? TEXT_RF_NO_LOCK
+                                              : TEXT_SMS_NO_CHANNEL,
+              UI_NOTICE_ERROR, 3000);
+}
+
 // who: the inbox's sender, the outbox's destination (a talk group "TG 9")
 static void peer_of(int box, const sms_t *m, char *out, int size)
 {
@@ -383,19 +400,18 @@ static bool read_handle(const ui_event_t *ev)
             codeplug_channel_t channel;
             bool same_mode = radio_get_channel(&channel) &&
                              (channel.mode == ((msg.mode == SMS_MODE_M17) ? CODEPLUG_MODE_M17 : CODEPLUG_MODE_DMR));
-            if (read_box == SMS_OUTBOX) { // sent again, as it was
-                if (same_mode && sms_send(msg.dst, msg.group, msg.peer, msg.text)) {
-                    ui_notify(TEXT_SMS, TEXT_SMS_SENDING, UI_NOTICE_TX, 3000);
-                    ui_pop(); // back to the outbox: the new one on top
-                } else {
-                    ui_key_beep(SOUND_ERROR);
-                    ui_notify(TEXT_SMS, TEXT_SMS_NO_CHANNEL, UI_NOTICE_ERROR, 3000);
-                }
-                return false;
-            }
             if (!same_mode) {
                 ui_key_beep(SOUND_ERROR);
                 ui_notify(TEXT_SMS, TEXT_SMS_NO_CHANNEL, UI_NOTICE_ERROR, 3000);
+                return false;
+            }
+            if (read_box == SMS_OUTBOX) { // sent again, as it was
+                if (sms_send(msg.dst, msg.group, msg.peer, msg.text)) {
+                    ui_notify(TEXT_SMS, TEXT_SMS_SENDING, UI_NOTICE_TX, 3000);
+                    ui_pop(); // back to the outbox: the new one on top
+                } else {
+                    refused();
+                }
                 return false;
             }
             memset(&compose, 0, sizeof(compose)); // a reply: to the same
@@ -535,8 +551,7 @@ static void send(void)
         return;
     }
     if (!sms_send(compose.id, compose.group, compose.peer, compose.text)) {
-        ui_key_beep(SOUND_ERROR);
-        ui_notify(TEXT_SMS, TEXT_SMS_NO_CHANNEL, UI_NOTICE_ERROR, 3000);
+        refused();
         return;
     }
     ui_notify(TEXT_SMS, TEXT_SMS_SENDING, UI_NOTICE_TX, 3000);

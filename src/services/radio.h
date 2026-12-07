@@ -98,6 +98,15 @@ radio_result_t radio_result(radio_request_t request);
 // can't transmit on, or with a frame still in progress. The bits stay in use until the result isn't RADIO_PENDING.
 radio_request_t radio_aprs_send(const uint8_t *bits, uint16_t bit_count, bool baud300, uint32_t frequency);
 
+// The APRS receiver (#366, aprs_radio.c) runs on an FM channel whose APRS configuration beacons on the channel itself
+// (its frequency 0 or the channel's receive frequency), and on any FM channel while asked here: who
+// RADIO_APRS_RX_CABLE (the cable's "aprs rx on", in RAM), RADIO_APRS_RX_SATELLITE (the satellite screen: a
+// configuration named as the satellite). Not while transmitting or scanning. The speaker gets the audio through the
+// baseband meanwhile.
+#define RADIO_APRS_RX_CABLE     0x01
+#define RADIO_APRS_RX_SATELLITE 0x02
+void radio_aprs_receive(uint8_t who, bool on);
+
 // A data burst on the DMR channel (APRS over DMR: an LRRP report). The caller's functions drive the DMR engine; the
 // radio calls them in its task, after a free channel (up to 2 s), with the power, the red LED and the transmitting
 // state set. The PTT pressed during the burst waits for it.

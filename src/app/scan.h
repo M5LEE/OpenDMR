@@ -32,6 +32,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "ui.h"
+#include "widgets.h"
 
 // The scan of the channel and VFO screens (uiChannelMode.c / uiVFOMode.c scanning()): the screen steps to the next
 // channel or frequency when told, the scan decides when. A carrier (FM), timeslot sync (DMR) or a data unit (P25)
@@ -49,6 +50,7 @@ typedef enum {
     SCAN_KEY_SKIP,       // * (short) on a paused one: left out until power off (scan_skipped_add()), then on
     SCAN_KEY_SKIP_SAVED, // * held on a paused one: left out for good (the channel's skip flag, scan_skip_add())
     SCAN_KEY_STOPPED, // the scan ended: nothing more for this key
+    SCAN_KEY_AGAIN,   // stopped on a signal (stop mode): UP / DOWN or the knob scan again, scan->direction set
 } scan_key_t;
 
 typedef struct {
@@ -62,7 +64,9 @@ typedef struct {
     bool waiting;  // a DMR / P25 step kept longer for its signal
     uint8_t floor; // DMR / P25: the signal strength of the steps without a signal (0: not known yet)
     bool star_held; // * pressed on a paused one: its release (short) or its long press decides; it stays there
-    bool move_now;  // locked out with *: on at once, whatever the signal does (Hold would keep it there)
+    bool move_now;  // locked out with *, UP / DOWN or the knob: on at once, whatever the signal does
+    bool stopped;   // stop mode stopped it on a signal: its card stays, UP / DOWN / the knob scan again
+    uint8_t view;   // what its card showed last (scan_view_changed())
 } scan_t;
 
 // Nuisance delete: the channels (their numbers) and VFO frequencies skipped with * while a scan stood on them; left
@@ -101,9 +105,20 @@ bool scan_on_signal(const scan_t *scan);
 // true: time to move on (the screen steps, then scan_moved()); scan->active false: it stopped (stop mode)
 bool scan_tick(scan_t *scan, scan_kind_t kind);
 void scan_moved(scan_t *scan, uint32_t dwell_ms);
-// A key while scanning (or after: the release of the key that stopped it): LEFT turns the direction, UP goes on now,
-// PTT stops it (and transmits: SCAN_KEY_NONE), SK1 / SK2 alone are left to the screen, another key stops it
+// A key while scanning (or after: the release of the key that stopped it): UP / DOWN pause it there, then (and paused
+// on a signal) go on now that way; PTT stops it
+// (and transmits: SCAN_KEY_NONE), SK1 / SK2 alone are left to the screen, another key stops it. Stopped on a signal:
+// UP / DOWN scan again (SCAN_KEY_AGAIN), another key leaves that (SCAN_KEY_NONE: the screen's)
 scan_key_t scan_key(scan_t *scan, const ui_event_t *ev);
+// The knob, as UP / DOWN: SCAN_KEY_USED (on that way now), SCAN_KEY_AGAIN, or SCAN_KEY_NONE (not scanning: the screen's)
+scan_key_t scan_rotary(scan_t *scan, int steps);
+
+// The scan card (widgets.h scan_card_draw()) instead of the TX frequency: while scanning and stopped on a signal
+bool scan_card_shown(const scan_t *scan);
+// Its state, its title in title (e.g. "Paused 4 s"); the screen adds the right text
+void scan_card_fill(const scan_t *scan, scan_card_t *card, char *title, size_t size);
+// true: the card shows something else than when last asked (the screen redraws)
+bool scan_view_changed(scan_t *scan);
 
 // Scan On Boot: one scan on the home screen the radio starts on, once it shows. The home screen's enter() calls
 // scan_on_boot_enter() (covered: dual watch shown over it, then none); its timer then asks scan_on_boot_take().

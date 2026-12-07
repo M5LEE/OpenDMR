@@ -28,10 +28,10 @@
 
 /*
  * OpenDMR, screen: the last heard list (menuLastHeard.c, DM-32 layout, docs/ui-design.md 5.8). Two-line rows:
- * the caller ("callsign first name"), under it the talk group or the private call and the timeslot, on the right how
- * long ago. A caller whose call carried a position shows the distance and direction from ours after the timeslot
+ * the caller ("callsign first name"), under it the talk group or the private call and the timeslot (M17, YSF, D-STAR:
+ * the mode and the destination), on the right how long ago. A caller whose call carried a position shows the distance and direction from ours after the timeslot
  * (position.c). UP / DOWN move (with SK2: to the first / the last), the left key transmits to that talk group from now
- * on (with SK2: a private call to the caller), # held clears the list. Again once a minute (the times) and when the
+ * on (with SK2: a private call to the caller; a callsign mode's caller: nothing), # held clears the list. Again once a minute (the times) and when the
  * list changes (UI_DATA_LAST_HEARD). Nothing is heard until the DMR receive comes: "List empty".
  */
 
@@ -41,10 +41,12 @@
 #include "codeplug.h"
 #include "systime.h"
 #include "last_heard.h"
+#include "aprs_heard.h"
 #include "last_heard_format.h"
 #include "contacts.h"
 #include "position.h"
 #include "last_heard_screen.h"
+#include "aprs_station.h"
 
 #define REFRESH_MS      60000 // the times are in minutes
 #define CALLER_SIZE     48
@@ -74,13 +76,14 @@ static void enter(void *arg)
 {
     (void)arg;
     own_id = codeplug_get_dmr_id();
+    aprs_heard_seen(); // the new APRS stations looked at: the status bar's count goes
     clamp(ui_state());
     ui_timer_start(REFRESH_MS);
 }
 
 static void select_for_tx(int32_t selected, bool private_call)
 {
-    if (!last_heard_get(selected, &entry)) {
+    if (!last_heard_get(selected, &entry) || last_heard_is_callsign(&entry)) {
         return;
     }
 
@@ -121,6 +124,10 @@ static bool handle(const ui_event_t *ev)
             return true;
         }
         if ((ev->key == UI_KEY_GREEN) && (ev->type == UI_EVENT_KEY_PRESS)) {
+            if (last_heard_get(*selected, &entry) && (entry.timeslot == LAST_HEARD_TS_APRS)) {
+                ui_push_titled(&aprs_station_screen, entry.text, ICONS_APRS); // its details
+                return false;
+            }
             select_for_tx(*selected, sk2);
             return false;
         }
@@ -145,7 +152,11 @@ static void draw_row(int row, const last_heard_entry_t *e, bool selected, uint32
     int length;
 
     last_heard_format_caller(e, caller, sizeof(caller));
-    if ((e->tg_or_pc >> 24) == LAST_HEARD_PC_FLAG) {
+    if (e->timeslot == LAST_HEARD_TS_APRS) { // its position below, or its text when it sent none
+        length = snprintf(sub, sizeof(sub), "APRS  %s", e->has_location ? "" : e->talker_alias);
+    } else if (last_heard_is_callsign(e)) {
+        length = snprintf(sub, sizeof(sub), "%s  %s", codeplug_mode_name(last_heard_mode(e)), e->called);
+    } else if ((e->tg_or_pc >> 24) == LAST_HEARD_PC_FLAG) {
         if (called == own_id) {
             length = snprintf(sub, sizeof(sub), "%s %s", text(TEXT_PRIVATE_CALL), text(TEXT_UI_ME));
         } else {
@@ -162,13 +173,13 @@ static void draw_row(int row, const last_heard_entry_t *e, bool selected, uint32
 
         position_format_short(location, sizeof(location), e->latitude_e5, e->longitude_e5);
         if (used < (sizeof(sub) - 1)) {
-            snprintf(&sub[used], sizeof(sub) - used, "  %s", location);
+            snprintf(&sub[used], sizeof(sub) - used, (sub[used - 1] == ' ') ? "%s" : "  %s", location);
         }
     }
     last_heard_format_elapsed(e, now, elapsed, sizeof(elapsed));
 
     list_view_row_t data = {
-        .icon = ICONS_CONTACT,
+        .icon = (e->timeslot == LAST_HEARD_TS_APRS) ? ICONS_APRS : ICONS_CONTACT,
         .name = caller,
         .value = elapsed,
         .sub = sub,
@@ -182,7 +193,7 @@ static void draw(void)
 {
     int32_t selected = *ui_state();
     int count = last_heard_count();
-    uint32_t now = systime_get_ms();
+    uint32_t now = ui_frame_ms();
     char position[24];
 
     snprintf(position, sizeof(position), "%d/%d", (int)(selected + 1), count);

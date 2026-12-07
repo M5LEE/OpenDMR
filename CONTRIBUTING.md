@@ -33,8 +33,8 @@ and reviewing code nobody ran costs more than writing it. If you do send code, s
 
 ## 3. Build with the repository's toolchain
 
-- Use the toolchain described in the [README](README.en.md#building) (`toolchain/MinGW`, the Xuantie-800 CDS
-  `csky-elfabiv2-gcc`). The firmware is only built and tested with it.
+- Use the toolchain described in the [README](README.en.md#building) (GNU GCC 13.3.0 `csky-elfabiv2-gcc` from
+  `tools/toolchain`, on Windows `toolchain/csky-gnu-win64`). The firmware is only built and tested with it.
 - Run the whole build in `src/` (`make clean && make`), not just the files you changed. It must finish with **no new
   warnings** and print `CPU: ck803s, multilib ck803`.
 - Don't change build files, `src/hal/newlib.c` or other shared code to make another toolchain work. If you need that,

@@ -90,7 +90,7 @@ uint16_t RAM_CODE adc_read_battery(void)
     return (uint16_t)(convert(CHANNEL_BATTERY, &ADC_DATA_CD) & 0x3FF);
 }
 
-uint16_t RAM_CODE adc_read_vox(void)
+uint16_t adc_read_vox(void)
 {
     return (uint16_t)((convert(CHANNEL_VOX, &ADC_DATA_AB) >> 16) & 0x3FF);
 }

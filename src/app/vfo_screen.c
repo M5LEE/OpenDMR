@@ -117,7 +117,6 @@
 #define STEP_MARK_ROWS 5
 #define TONE_Y         192 // the chips: DMR the TG; FM the tone and the squelch
 #define S_METER_Y   250
-#define VALUE_X        (FREQ_IN_X + 70)
 
 const uint16_t vfo_screen_steps[VFO_SCREEN_STEPS] = {250, 500, 625, 1000, 1250, 2500, 3000, 5000};
 #define SSB_STEP 10 // USB, LSB: the knob tunes 100 Hz a click whatever the VFO's step
@@ -841,14 +840,28 @@ static bool handle_event(const ui_event_t *ev)
                 case SCAN_KEY_STOPPED:
                     (void)keymap_action(ev, KEYMAP_SCREEN_VFO); // keeps the side key state
                     return true;
+                case SCAN_KEY_AGAIN:
+                    (void)keymap_action(ev, KEYMAP_SCREEN_VFO);
+                    scan_begin(scan.direction);
+                    return true;
                 default:
                     break;
             }
-            return handle_key(ev);
+            bool card = scan_card_shown(&scan);
+
+            return handle_key(ev) || (card != scan_card_shown(&scan)); // a key took the scan's card away
         }
         case UI_EVENT_ROTARY:
             held = ev->modifiers;
-            scan_stop(&scan);
+            switch (scan_rotary(&scan, ev->steps)) {
+                case SCAN_KEY_USED:
+                    return true;
+                case SCAN_KEY_AGAIN:
+                    scan_begin(scan.direction);
+                    return true;
+                default:
+                    break;
+            }
             if (digit_entry_active(&entry)) {
                 return false;
             }
@@ -866,6 +879,7 @@ static bool handle_event(const ui_event_t *ev)
             if (scan.active) {
                 bool redraw = scan_step();
 
+                redraw = scan_view_changed(&scan) || redraw;
                 if (scan.active) {
                     ui_timer_start(SCAN_TICK_MS);
                 }
@@ -934,12 +948,6 @@ static bool handle(const ui_event_t *ev)
     }
     redraw = handle_event(ev);
     return redraw;
-}
-
-static void draw_info_line(int32_t y, const char *label, const char *value)
-{
-    draw_text(FREQ_IN_X, y, label, &font_roboto20, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-    draw_text(VALUE_X, y, value, &font_roboto20, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
 }
 
 static void draw_status_bar(const codeplug_channel_t *v)
@@ -1011,14 +1019,14 @@ static void draw_frequency(int32_t card_y, bool is_tx, uint32_t frequency, unsig
     int32_t y = card_y + FREQ_BASELINE - style->large->ascent; // the large digits' line top
     char buffer[16];
 
-    if (!fb_strip_hits(card_y, card_y + FREQ_CARD_H + STEP_MARK_ROWS + 4)) { // the step marks may reach under it
+    if (!fb_window_rows(card_y, card_y + FREQ_CARD_H + STEP_MARK_ROWS + 4)) { // the step marks may reach under it
         return;
     }
     // the edge and the RX / TX label in that colour
     card_draw(card_y, card_y + FREQ_CARD_H, CARD_RADIUS, true, colour);
     font_draw_text(FREQ_IN_X, card_y + 3, text(is_tx ? TEXT_UI_TX : TEXT_UI_RX), &font_roboto12_bold, FONT_ALIGN_LEFT,
                    colour);
-    draw_text(FB_WIDTH - WIDGET_SAFE - 8, card_y + 3, "MHz", &font_roboto12, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
+    draw_text(FB_WIDTH - WIDGET_SAFE - 8, card_y + 3, "MHz", FREQ_UNIT_FONT, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
     digit_entry_format_frequency(frequency, buffer, sizeof(buffer));
     if (selected && digit_entry_active(&entry)) {
         (void)digit_entry_draw_freq(&entry, FREQ_IN_X, y, style); // its own cursor
@@ -1084,25 +1092,29 @@ static void draw(void)
 
     snprintf(buffer, sizeof(buffer), "VFO %c", (vfo_screen_current() == 0) ? 'A' : 'B');
     snprintf(step_text, sizeof(step_text), "%s %u.%uk", text(TEXT_STEPFREQ), step / 100, (step % 100) / 10);
+    if (scan_card_shown(&scan) && (scan_skipped_frequencies.count + scan_skip_count())) {
+        // nuisance delete: how many are left out, instead of the step while scanning
+        snprintf(step_text, sizeof(step_text), "%s %u", text(TEXT_SCAN_SKIPPED),
+                 (unsigned)(scan_skipped_frequencies.count + scan_skip_count()));
+    }
     header_line_draw(HEADER_LINE_Y, buffer, step_text);
 
     // The receive and the transmit frequencies, as large; the one the keys change white, its step digit underlined. While
-    // scanning, the range instead of the transmit one.
+    // scanning (and stopped on a signal), the scan's card with its range instead of the transmit one.
     draw_frequency(RX_CARD_Y, false, rx, step);
-    if (scan.active) {
+    if (scan_card_shown(&scan)) {
         uint32_t low;
         uint32_t high;
+        scan_card_t card;
+        char title[32];
 
         scan_range(&low, &high);
         snprintf(buffer, sizeof(buffer), "%lu.%03lu - %lu.%03lu", (unsigned long)(low / 100000),
                  (unsigned long)((low % 100000) / 100), (unsigned long)(high / 100000),
                  (unsigned long)((high % 100000) / 100));
-        card_draw(TX_CARD_Y, TX_CARD_Y + FREQ_CARD_H, CARD_RADIUS, true, theme_colour(THEME_COLOUR_WARNING));
-        draw_info_line(TX_CARD_Y + 4, text(TEXT_SCAN), buffer);
-        if (scan_skipped_frequencies.count + scan_skip_count()) { // nuisance delete: how many are left out
-            snprintf(buffer, sizeof(buffer), "%u", (unsigned)(scan_skipped_frequencies.count + scan_skip_count()));
-            draw_info_line(TX_CARD_Y + 28, text(TEXT_SCAN_SKIPPED), buffer);
-        }
+        scan_card_fill(&scan, &card, title, sizeof(title));
+        card.right = buffer;
+        scan_card_draw(TX_CARD_Y, FREQ_CARD_H, &card);
     } else {
         draw_frequency(TX_CARD_Y, true, tx, step);
     }

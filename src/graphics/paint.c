@@ -54,8 +54,8 @@ uint16_t paint_mix(uint16_t a, uint16_t b, int32_t t)
 
 void paint_fill(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t colour, int32_t alpha)
 {
-    int32_t y0 = MAX(y, fb_strip_top());
-    int32_t y1 = MIN(y + h, fb_strip_bottom());
+    int32_t y0 = MAX(y, fb_window_top());
+    int32_t y1 = MIN(y + h, fb_window_bottom());
 
     if (alpha >= FB_ALPHA_OPAQUE) {
         fb_fill(x, y0, x + w, y1, colour);
@@ -68,8 +68,8 @@ void paint_fill(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t colour, int
 
 void paint_vgradient(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t top, uint16_t bottom)
 {
-    int32_t y0 = MAX(y, fb_strip_top());
-    int32_t y1 = MIN(y + h, fb_strip_bottom());
+    int32_t y0 = MAX(y, fb_window_top());
+    int32_t y1 = MIN(y + h, fb_window_bottom());
 
     for (int32_t yy = y0; yy < y1; yy++) {
         fb_fill(x, yy, x + w, yy + 1, paint_mix(top, bottom, (h > 1) ? (((yy - y) * 256) / (h - 1)) : 0));
@@ -124,8 +124,8 @@ static void corner_pixels(int32_t from, int32_t to, int32_t centre_q, int32_t dy
 static void paint_chamfer_rect_cols(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint16_t colour,
                                     int32_t alpha, int32_t clip_x0, int32_t clip_x1)
 {
-    int32_t y0 = MAX(y, fb_strip_top());
-    int32_t y1 = MIN(y + h, fb_strip_bottom());
+    int32_t y0 = MAX(y, fb_window_top());
+    int32_t y1 = MIN(y + h, fb_window_bottom());
 
     for (int32_t yy = y0; yy < y1; yy++) {
         int32_t from_edge = MIN(yy - y, (y + h - 1) - yy); // rows from the top or bottom edge
@@ -145,8 +145,8 @@ void paint_round_rect_cols(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r
         paint_chamfer_rect_cols(x, y, w, h, r, colour, alpha, clip_x0, clip_x1);
         return;
     }
-    int32_t y0 = MAX(y, fb_strip_top());
-    int32_t y1 = MIN(y + h, fb_strip_bottom());
+    int32_t y0 = MAX(y, fb_window_top());
+    int32_t y1 = MIN(y + h, fb_window_bottom());
     int32_t cx0 = MAX(x, clip_x0);
     int32_t cx1 = MIN(x + w, clip_x1);
 
@@ -192,7 +192,7 @@ uint16_t paint_meter_colour(int32_t pos)
 void paint_meter_bar(int32_t x, int32_t y, int32_t w, int32_t h, int32_t lit, int32_t unlit_alpha, int32_t over_x,
                      uint16_t over)
 {
-    if ((y + h <= fb_strip_top()) || (y >= fb_strip_bottom()) || (w <= 0)) {
+    if ((y + h <= fb_window_top()) || (y >= fb_window_bottom()) || (w <= 0)) {
         return;
     }
     for (int32_t i = 0; i < w; i++) {
@@ -200,5 +200,19 @@ void paint_meter_bar(int32_t x, int32_t y, int32_t w, int32_t h, int32_t lit, in
 
         // a column on the plain card or background: one blend for its rows
         fb_blend_column(x + i, y, y + h, c, (i < lit) ? FB_ALPHA_OPAQUE : unlit_alpha);
+    }
+}
+
+void paint_meter_column(int32_t x, int32_t y, int32_t w, int32_t h, int32_t lit, int32_t unlit_alpha, int32_t over_h,
+                        uint16_t over)
+{
+    int32_t y0 = MAX(y, fb_window_top());
+    int32_t y1 = MIN(y + h, fb_window_bottom());
+
+    for (int32_t row = y0; row < y1; row++) {
+        int32_t i = (y + h - 1) - row; // from the bottom
+        uint16_t c = (i < over_h) ? paint_meter_colour((i * 256) / MAX(1, over_h)) : over;
+
+        fb_blend_span(x, x + w, row, c, (i < lit) ? FB_ALPHA_OPAQUE : unlit_alpha);
     }
 }

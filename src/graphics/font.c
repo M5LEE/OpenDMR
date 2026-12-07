@@ -148,6 +148,13 @@ int32_t font_text_width(const font_t *font, const char *text)
     return width;
 }
 
+// A character as a drawing call (fb_hash_rect()): where, which glyph (a built-in one's offset, a Han glyph's address
+// in the SPI flash: the language picks which font's), the font and the colour
+static uint32_t char_key(int32_t x, int32_t y, uint32_t glyph, const font_t *font, uint16_t colour)
+{
+    return fb_hash_key(FB_KEY_CHAR, x, y, (int32_t)glyph, (int32_t)(uintptr_t)font, colour);
+}
+
 // Fonts under this line height (12 - 22 px) are drawn without anti-aliasing: grey edges blur small text on this
 // screen; the large ones (32 px and up) keep it
 #define SOLID_BELOW_LINE_HEIGHT 30
@@ -162,11 +169,14 @@ int32_t RAM_CODE font_draw_char(int32_t x, int32_t y, uint32_t code, const font_
         font_cjk_glyph_t ext;
 
         if ((code >= 0x80) && font_cjk_get_glyph(code, font->ascent, &ext)) {
+            int32_t x0 = x + ext.x_offset;
             int32_t top = y + font->ascent + ext.top;
 
-            // the glyph's bitmap is read from the data flash and unpacked: only when its rows are in the strip drawn
-            // (framebuffer.h)
-            if ((top < fb_strip_bottom()) && ((top + ext.height) > fb_strip_top())) {
+            // the glyph's bitmap is read from the data flash and unpacked: only when it is in the window drawn
+            // (framebuffer.h); while finding what changed, the character itself is enough
+            if (fb_hashing()) {
+                fb_hash_rect(x0, top, x0 + ext.width, top + ext.height, char_key(x, y, ext.bitmap, font, colour));
+            } else if (fb_window_hits(x0, top, x0 + ext.width, top + ext.height)) {
                 font_cjk_draw_glyph(x, y + font->ascent, &ext, colour);
             }
             return ext.advance;
@@ -178,7 +188,11 @@ int32_t RAM_CODE font_draw_char(int32_t x, int32_t y, uint32_t code, const font_
     int32_t x0 = x + glyph->x_offset;
     int32_t y0 = y + glyph->y_offset;
 
-    fb_draw_levels(x0, y0, row, glyph->width, glyph->height, colour);
+    if (fb_hashing()) {
+        fb_hash_rect(x0, y0, x0 + glyph->width, y0 + glyph->height, char_key(x, y, glyph->offset, font, colour));
+    } else {
+        fb_draw_levels(x0, y0, row, glyph->width, glyph->height, colour);
+    }
 
     return glyph->advance;
 }
@@ -193,8 +207,8 @@ int32_t font_draw_text(int32_t x, int32_t y, const char *text, const font_t *fon
         x -= font_text_width(font, text);
     }
 
-    // a line not in the strip drawn (framebuffer.h): only where it ends (a glyph may reach a little over its line)
-    if ((y >= fb_strip_bottom()) || ((y + font->line_height + 4) <= fb_strip_top())) {
+    // a line not in the window drawn (framebuffer.h): only where it ends (a glyph may reach a little over its line)
+    if ((y >= fb_window_bottom()) || ((y + font->line_height + 4) <= fb_window_top())) {
         return x + font_text_width(font, text);
     }
 

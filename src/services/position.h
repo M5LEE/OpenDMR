@@ -46,6 +46,12 @@ void position_range(int32_t latitude1_e5, int32_t longitude1_e5, int32_t latitud
 // coordinates ("34.6037S 58.3816W") when ours is not known. position_format_short() is the compact form for a list
 // row: no space before the unit ("12.3km NE") and the coordinates with two decimals ("34.60S 58.38W").
 void position_format(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5);
+// Its parts: the distance and bearing from ours (false: ours not known); "850 m", "3.2 km", "24 km" (compact: no
+// space, "3.2km"); "N" .. "NW"; the coordinates, "34.6037S 58.3816W" (full: 4 decimals) or "34.60S 58.38W"
+bool position_from_own(int32_t latitude_e5, int32_t longitude_e5, uint32_t *metres, uint16_t *bearing);
+void position_format_metres(char *out, size_t size, uint32_t metres, bool compact);
+const char *position_direction(uint16_t bearing);
+void position_format_coordinates(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5, bool full);
 void position_format_short(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5);
 
 // The 6 character Maidenhead locator ("FN03hp") of a position, out: 7 bytes

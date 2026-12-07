@@ -51,7 +51,7 @@
 #define ICON_H      44 // the kind's badge: a circle of its colour, the icon white in it
 #define ICON_GAP    10
 #define LINE_GAP    2
-#define RADIUS      4 // a small cut, as the chips and tags (10 was too large for a box this size)
+#define RADIUS      WIDGET_CORNER
 #define SHADOW      3  // under it, light themes: faint
 #define SHADOW_ALPHA 5 // of FB_ALPHA_OPAQUE
 #define FACE        0xFFFFFF // white on every theme: seen over any screen

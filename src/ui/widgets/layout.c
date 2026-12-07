@@ -154,7 +154,7 @@ void layout_text(const char *text, const font_t *const *fonts, int fonts_count, 
 {
     static layout_text_t fit; // 84 bytes: not on the UI task's stack
 
-    if (!fb_strip_hits(y - 4, y + height + 4)) {
+    if (!fb_window_rows(y - 4, y + height + 4)) {
         return; // fitted (each font tried, each cut) only in the strips it is drawn in
     }
     layout_text_fit(&fit, text, fonts, fonts_count, width, height);
@@ -164,5 +164,5 @@ void layout_text(const char *text, const font_t *const *fonts, int fonts_count, 
 bool layout_row_drawn(const layout_row_t *row, int32_t over)
 {
     // a glyph may reach a little over its row (the header's text one row above it)
-    return !row->removed && fb_strip_hits(row->y - 4, row->y + row->height + 4 + over);
+    return !row->removed && fb_window_rows(row->y - 4, row->y + row->height + 4 + over);
 }

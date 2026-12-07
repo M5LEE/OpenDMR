@@ -100,7 +100,7 @@ static void draw(void)
     if (!has_custom_image(&address) || !flash_read(address, (uint8_t *)custom_palette, sizeof(custom_palette))) {
         return;
     }
-    for (int32_t y = fb_strip_top(); y < fb_strip_bottom(); y++) {
+    for (int32_t y = fb_window_top(); y < fb_window_bottom(); y++) {
         if (!flash_read(address + BOOT_PALETTE_BYTES + ((uint32_t)y * BOOT_ROW_BYTES), packed, sizeof(packed))) {
             return;
         }

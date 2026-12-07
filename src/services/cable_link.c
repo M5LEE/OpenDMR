@@ -669,8 +669,8 @@ void cable_link_handle_pending(bool from_monitor)
     handling = false;
 }
 
-// In the 1 ms interrupt (services/systime.c, the watchdog): from RAM
-bool RAM_CODE cable_link_used_within(uint32_t ms)
+// The cable used lately (the auto power off, the keypad lock: idle.c, lock_screen.c)
+bool cable_link_used_within(uint32_t ms)
 {
     return handling || (used && ((systime_get_ms() - used_ms) < ms));
 }

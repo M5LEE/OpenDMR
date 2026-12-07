@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Screenshot of our firmware (src/), saved as a PNG. The firmware draws the screen in strips of 64 rows in true colour
-(drivers/framebuffer.c, fb_strip_buffer, native RGB565): for each strip the tool asks the UI to hold it after its
+(drivers/framebuffer.c, fb_window_buffer, native RGB565): for each strip the tool asks the UI to hold it after its
 flush (fb_capture_strip, ui.c capture_hold()), makes it draw ('D' 'h'), reads the strip and lets it go. The UI
 stands still a few seconds a strip (30 KB at 115200 baud).
 
@@ -54,7 +54,7 @@ def capture(radio, sym):
             rows = min(STRIP, HEIGHT - strip * STRIP)
             data = b''
             for a in range(0, rows * WIDTH * 2, 512):
-                data += radio.mem_read(sym['fb_strip_buffer'] + a, min(512, rows * WIDTH * 2 - a))
+                data += radio.mem_read(sym['fb_window_buffer'] + a, min(512, rows * WIDTH * 2 - a))
         finally:
             radio.value_write(sym['fb_capture_strip'], 4, STRIPS)  # let it go
         for i in range(rows * WIDTH):

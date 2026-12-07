@@ -430,7 +430,7 @@ static bool parse_tone(const char *s, uint16_t *value)
             code = (uint16_t)((code << 4) | (uint16_t)(s[i] - '0'));
         }
         *value = (uint16_t)(TONES_DCS | code | ((s[4] == 'I') ? TONES_DCS_INVERTED : 0));
-        return true;
+        return tones_position(*value) != 0; // one of the codes the chip driver can send
     }
     char *end;
     unsigned long whole = strtoul(s, &end, 10);

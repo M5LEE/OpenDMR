@@ -61,6 +61,7 @@ typedef enum {
     ICONS_LOCK,          // padlock
     ICONS_MAIL,          // envelope
     ICONS_SQUELCH,       // signal bars under a threshold line (14 wide)
+    ICONS_APRS,          // map pin, filled: an APRS station (ICONS_LOCATION: an outline, our position / the GPS)
     ICONS_COUNT
 } icons_id_t;
 
@@ -69,6 +70,7 @@ typedef enum {
 #define ICONS_SQUELCH_WIDTH 14 // but ICONS_SQUELCH: 14 x 18 (square bars)
 
 int32_t icons_draw(int32_t x, int32_t y, icons_id_t icon, theme_colour_t colour); // returns the icon width
+int32_t icons_draw_native(int32_t x, int32_t y, icons_id_t icon, uint16_t colour); // a native colour (paint.h)
 
 // Battery: 30 x 14, filled to percent (0 to 100), in colour (the outline in the text colour)
 void icons_draw_battery(int32_t x, int32_t y, int32_t percent, theme_colour_t colour, theme_colour_t outline);

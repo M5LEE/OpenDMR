@@ -53,5 +53,8 @@ uint16_t paint_meter_colour(int32_t pos);
 // the rest a faint tint of the same colours
 void paint_meter_bar(int32_t x, int32_t y, int32_t w, int32_t h, int32_t lit, int32_t unlit_alpha, int32_t over_x,
                      uint16_t over);
+// The same upright, from the bottom: green to yellow up to over_h pixels high, then over; lit to `lit` pixels high
+void paint_meter_column(int32_t x, int32_t y, int32_t w, int32_t h, int32_t lit, int32_t unlit_alpha, int32_t over_h,
+                        uint16_t over);
 
 #endif

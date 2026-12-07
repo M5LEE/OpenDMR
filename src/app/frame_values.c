@@ -54,7 +54,7 @@ static uint32_t call_started_ms; // when a call was first shown (frame_call_seco
             frame = ui_frame();                                                                                        \
             read = true;                                                                                               \
             if (found && !was) {                                                                                       \
-                call_started_ms = systime_get_ms();                                                                    \
+                call_started_ms = ui_frame_ms(); /* the frame's time (frame_call_seconds()) */                         \
             }                                                                                                          \
         }                                                                                                              \
         *out = value;                                                                                                  \
@@ -89,7 +89,7 @@ uint32_t frame_call_seconds(void)
 
     if (frame != ui_frame()) {
         frame = ui_frame();
-        seconds = (systime_get_ms() - call_started_ms) / 1000;
+        seconds = (ui_frame_ms() - call_started_ms) / 1000;
     }
     return seconds;
 }

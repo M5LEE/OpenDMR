@@ -22,7 +22,7 @@
 
 ## 3. 用仓库的工具链编译
 
-- 用 [README](README.md#编译) 里说的工具链（`toolchain/MinGW`，平头哥 Xuantie-800 CDS 的 `csky-elfabiv2-gcc`）。固件只用它编译和测试。
+- 用 [README](README.md#编译) 里说的工具链（`tools/toolchain` 编出的 GNU GCC 13.3.0 `csky-elfabiv2-gcc`，Windows 上是 `toolchain/csky-gnu-win64`）。固件只用它编译和测试。
 - 在 `src/` 里完整编译（`make clean && make`），不是只编改动的文件。必须**没有新的警告**，并打印 `CPU: ck803s, multilib ck803`。
 - 不要为了让别的工具链能编，去改编译文件、`src/hal/newlib.c` 或其他共用代码。确实需要的话，先开 issue 讨论。
 

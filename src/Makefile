@@ -6,7 +6,8 @@
 #               firmware loader)
 #   make clean
 #
-# The toolchain (not in the repository, README "Building") in toolchain/MinGW/csky-elfabiv2-tools/bin, on the PATH or with CROSS=.
+# The toolchain (not in the repository, README "Building": tools/toolchain/build.sh, on Windows toolchain/csky-gnu-win64/bin),
+# on the PATH or with CROSS=.
 
 CROSS   ?= csky-elfabiv2-
 CC      := $(CROSS)gcc
@@ -82,8 +83,10 @@ endif
 else ifneq ($(DEBUG_LANG),)
 $(error DEBUG_LANG is for a debug build: make DEBUG=mic DEBUG_LANG=$(DEBUG_LANG))
 endif
+# ckcpu.ld runs code from RAM: the linker puts .text_in_ram and .m17_overlay in LOAD segments shared with variables,
+# which marks them RWX. The radio is sent the flat .bin, so the mark is unused (as in tools/debug/updater/build.sh)
 LDFLAGS := $(CPU) -nostartfiles -Wl,--gc-sections -Wl,--undefined=serial_update_marker $(DEBUG_KEEP) \
-           -Wl,-Map,$(TARGET).map -T ckcpu.ld
+           -Wl,-Map,$(TARGET).map -T ckcpu.ld -Wl,--no-warn-rwx-segments
 LIBS    := -lm -lc -lgcc
 
 # Layers, see docs/architecture.md
@@ -109,7 +112,7 @@ check-cpu: $(TARGET).elf
 	else \
 	  echo "  ERROR: $< is $$cpu code, not ck803s: the CK803S cannot run it."; \
 	  echo "  The toolchain lost $(CPU) or links another multilib (README, \"Building\": the"; \
-	  echo "  csky-elfabiv2-gcc driver of the Xuantie-800 CDS is needed, toolchain/MinGW)."; \
+	  echo "  csky-elfabiv2-gcc driver of tools/toolchain/build.sh is needed)."; \
 	  echo "  ALLOW_WRONG_CPU=1 builds it anyway, as a warning."; \
 	  exit 1; \
 	fi

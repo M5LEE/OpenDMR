@@ -215,7 +215,7 @@ void modem_fm_transmit(bool wide, uint8_t mic_gain)
     GCR_ADCL = mic_gain | 0x80;
 }
 
-void RAM_CODE modem_fm_audio(bool on)
+void modem_fm_audio(bool on)
 {
     if (on) {
         AUDIO_CONTROL |= BITSET(6);

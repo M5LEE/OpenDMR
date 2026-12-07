@@ -56,5 +56,8 @@ bool dmr_ids_country(uint32_t id, char *country, size_t size); // from the ID's 
 // The text of a caller: its private call contact or its database entry, in the order of the settings; "" when none
 void dmr_ids_caller_text(uint32_t id, char *text, size_t size);
 bool dmr_ids_talker_alias_first(void); // the settings prefer the talker alias to the text
+// A caller of this mode (CODEPLUG_MODE_x) looked up in the DMR IDs and the contacts: DMR always; P25 unless "P25 ID
+// lookup" is off (its IDs are often DMR IDs on amateur systems, not elsewhere: #126); NXDN never (its own numbering)
+bool dmr_ids_lookup_for(uint8_t mode);
 
 #endif

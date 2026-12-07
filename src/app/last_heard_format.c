@@ -29,7 +29,7 @@
 /*
  * OpenDMR, the caller text of the last heard entries (last_heard_screen.c and the channel screen's recent callers):
  * "callsign first name" from the contacts or the DMR IDs, else the caller's talker alias (the alias first with the TA
- * priorities of the settings), else the DMR ID.
+ * priorities of the settings), else the DMR ID; a callsign mode's (M17, YSF, D-STAR) callsign as received.
  */
 
 #include <stdio.h>
@@ -40,6 +40,7 @@
 #include "text.h"
 #include "last_heard.h"
 #include "last_heard_format.h"
+#include "dmr_ids.h"
 
 #define TA_PRIORITY_MIN 2 // settings.contact_display_priority from here: the talker alias first (TA_CC_DB, TA_DB_CC)
 
@@ -69,6 +70,14 @@ static void caller_title(const char *from, char *title, size_t size)
 
 void last_heard_format_caller(const last_heard_entry_t *entry, char *out, size_t size)
 {
+    if (last_heard_is_callsign(entry)) {
+        snprintf(out, size, "%s", entry->text);
+        return;
+    }
+    if (!dmr_ids_lookup_for(last_heard_mode(entry))) { // NXDN, P25 with its lookup off (#126): the ID
+        snprintf(out, size, "ID:%lu", (unsigned long)entry->id);
+        return;
+    }
     bool unknown = (entry->text[0] == 0) || (strncmp(entry->text, "ID:", 3) == 0);
     bool use_alias =
         (entry->talker_alias[0] != 0) && ((settings.contact_display_priority >= TA_PRIORITY_MIN) || unknown);

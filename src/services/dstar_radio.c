@@ -60,6 +60,7 @@
 #include "dstar_demod.h"
 #include "dstar_radio.h"
 #include "ui.h"
+#include "last_heard.h"
 #include "voice_play.h"
 #include "afrx.h"
 #include "ambe.h"
@@ -91,8 +92,21 @@ static TickType_t last_frame;
 
 /* ---- the call ---- */
 
+static struct { // what the last heard list has of this call (nxdn_radio.c: the same)
+    char src[9];
+    char dst[9];
+} listed;
+
 static void call_publish(void)
 {
+    if (!call.active) {
+        listed.src[0] = '\0'; // a new call of the same caller: to the top again
+    } else if (call.my1[0] && (strcmp(call.my1, listed.src) || strcmp(call.ur, listed.dst))) {
+        last_heard_add_callsign(LAST_HEARD_TS_DSTAR, call.my1, call.ur);
+        memcpy(listed.src, call.my1, sizeof(listed.src));
+        memcpy(listed.dst, call.ur, sizeof(listed.dst));
+    }
+
     ui_event_t ev = {.type = UI_EVENT_DATA, .what = UI_DATA_SIGNAL};
 
     ui_post(&ev);

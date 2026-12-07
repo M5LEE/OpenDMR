@@ -1,5 +1,6 @@
 // M17 packet mode (src/services/m17_core.c) through its own receiver: an SMS packet's frames as dibits back in
-//   gcc -I../../src/services -o m17_sms_test m17_sms_test.c ../../src/services/m17_core.c && ./m17_sms_test
+//   gcc -I../../src/services -o m17_sms_test m17_sms_test.c ../../src/services/m17_core.c ../../src/services/crc.c
+//       (then ./m17_sms_test)
 #include <stdio.h>
 #include <string.h>
 

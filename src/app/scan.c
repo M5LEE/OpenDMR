@@ -31,6 +31,7 @@
  * firmware: scanStart() (the dwell time), scanning() (the pauses), the keys of handleEvent() while scanning.
  */
 
+#include <stdio.h>
 #include <string.h>
 #include "settings.h"
 #include "systime.h"
@@ -41,6 +42,7 @@
 #include "scan.h"
 #include "custom_data.h"
 #include "dual_watch.h"
+#include "text.h"
 
 #define SETTLE_MS       30   // after a change, before the carrier is believed (SCAN_FREQ_CHANGE_SETTLING_INTERVAL)
 #define SHORT_PAUSE_MS  500  // a carrier: time for the tone or the audio (SCAN_SHORT_PAUSE_TIME)
@@ -59,7 +61,7 @@
 #define FLOOR_WEIGHT    8    // the floor: a moving average of the steps without a signal
 
 enum { MODE_HOLD, MODE_PAUSE, MODE_STOP }; // settings.scan_mode_pause
-enum { STATE_SCANNING, STATE_SHORT_PAUSED, STATE_PAUSED };
+enum { STATE_SCANNING, STATE_SHORT_PAUSED, STATE_PAUSED, STATE_HELD }; // held: UP / DOWN paused it there
 
 uint32_t scan_dwell_ms(scan_kind_t kind)
 {
@@ -97,13 +99,15 @@ static void signal_check(scan_t *scan)
     }
 }
 
-// DMR / P25 moving on from a step without a signal: its peak into the floor
+// DMR / P25 moving on from a step without a signal: its peak into the floor. A step kept for a signal that gave no sync
+// is noise too (#387): left out, a floor that fell under the noise (the receiver desensed by a strong transmitter
+// nearby, drift) never came back, and every step waited SIGNAL_WAIT_MS (the scan 8 times slower)
 static void floor_update(scan_t *scan)
 {
     uint16_t samples;
     uint8_t peak = radio_scan_peak(&samples);
 
-    if (scan->waiting || (samples == 0)) {
+    if (samples == 0) {
         return;
     }
     scan->floor = (scan->floor == 0)
@@ -129,6 +133,7 @@ void scan_start(scan_t *scan, uint32_t dwell_ms, int direction)
     scan->floor = 0;
     scan->star_held = false;
     scan->move_now = false;
+    scan->stopped = false;
     scan_moved(scan, dwell_ms);
     radio_set_scanning(true);
     ui_timer_start(SCAN_TICK_MS);
@@ -148,6 +153,7 @@ void scan_stop(scan_t *scan)
     }
     scan->active = false;
     scan->star_held = false;
+    scan->stopped = false;
 }
 
 static int8_t on_boot = -1; // -1: the setting not read yet
@@ -201,6 +207,9 @@ bool scan_tick(scan_t *scan, scan_kind_t kind)
         scan->state = STATE_SCANNING;
         return true;
     }
+    if (scan->state == STATE_HELD) { // until UP / DOWN or the knob again
+        return false;
+    }
     if (digital && (scan->state == STATE_SCANNING)) {
         signal_check(scan);
     }
@@ -213,6 +222,7 @@ bool scan_tick(scan_t *scan, scan_kind_t kind)
         if (radio_audio_heard()) {
             if (settings.scan_mode_pause == MODE_STOP) {
                 scan_stop(scan);
+                scan->stopped = true; // its card stays: UP / DOWN / the knob scan again
                 return false;
             }
             scan->due_ms = now + (settings.scan_delay * 1000U);
@@ -248,7 +258,17 @@ scan_key_t scan_key(scan_t *scan, const ui_event_t *ev)
         }
         return SCAN_KEY_USED;
     }
-    if (!scan->active || (ev->key == UI_KEY_SK1) || (ev->key == UI_KEY_SK2)) {
+    if ((ev->key == UI_KEY_SK1) || (ev->key == UI_KEY_SK2)) {
+        return SCAN_KEY_NONE;
+    }
+    if (!scan->active) {
+        if (scan->stopped && (ev->type == UI_EVENT_KEY_PRESS)) {
+            scan->stopped = false;
+            if (((ev->key == UI_KEY_UP) || (ev->key == UI_KEY_DOWN)) && (ev->modifiers == 0)) {
+                scan->direction = (int8_t)((ev->key == UI_KEY_UP) ? 1 : -1);
+                return SCAN_KEY_AGAIN; // its repeats and release: the "keys that started it" of the new scan
+            }
+        }
         return SCAN_KEY_NONE;
     }
     if (ev->type != UI_EVENT_KEY_PRESS) {
@@ -265,16 +285,122 @@ scan_key_t scan_key(scan_t *scan, const ui_event_t *ev)
         scan->due_ms = systime_get_ms() + STAR_HOLD_MS; // it stays there while * is held
         return SCAN_KEY_USED;
     }
-    if ((ev->key == UI_KEY_LEFT) && (ev->modifiers == 0)) {
-        scan->direction = (int8_t)-scan->direction;
-        return SCAN_KEY_USED;
-    }
-    if ((ev->key == UI_KEY_UP) && (ev->modifiers == 0)) {
-        scan->due_ms = systime_get_ms();
+    if (((ev->key == UI_KEY_UP) || (ev->key == UI_KEY_DOWN)) && (ev->modifiers == 0)) {
+        if (scan->state == STATE_SCANNING) {
+            scan->state = STATE_HELD; // paused here: the next UP / DOWN goes on
+            return SCAN_KEY_USED;
+        }
+        scan->direction = (int8_t)((ev->key == UI_KEY_UP) ? 1 : -1);
+        scan->move_now = true; // off a signal too (Hold would keep it there)
         return SCAN_KEY_USED;
     }
     scan_stop(scan);
     return SCAN_KEY_STOPPED;
+}
+
+scan_key_t scan_rotary(scan_t *scan, int steps)
+{
+    int8_t direction = (int8_t)((steps < 0) ? -1 : 1);
+
+    if (scan->active) {
+        scan->direction = direction;
+        scan->move_now = true;
+        return SCAN_KEY_USED;
+    }
+    if (scan->stopped) {
+        scan->stopped = false;
+        scan->direction = direction;
+        return SCAN_KEY_AGAIN;
+    }
+    return SCAN_KEY_NONE;
+}
+
+/* The scan card */
+
+enum { VIEW_NONE, VIEW_SCANNING_UP, VIEW_SCANNING_DOWN, VIEW_SIGNAL, VIEW_PAUSED, VIEW_STOPPED, VIEW_HELD };
+
+// What the card shows: VIEW_x, and the seconds left of a pause (*left_ms: its milliseconds)
+static int view_of(const scan_t *scan, uint32_t *left_ms)
+{
+    *left_ms = 0;
+    if (!scan->active) {
+        return scan->stopped ? VIEW_STOPPED : VIEW_NONE;
+    }
+    if (scan->state == STATE_SCANNING) {
+        return (scan->direction > 0) ? VIEW_SCANNING_UP : VIEW_SCANNING_DOWN;
+    }
+    if (scan->state == STATE_HELD) {
+        return VIEW_HELD;
+    }
+    // a pause counting down: pause mode, or hold mode once the audio went
+    if ((scan->state == STATE_PAUSED) && !((settings.scan_mode_pause == MODE_HOLD) && radio_audio_heard())) {
+        int32_t left = (int32_t)(scan->due_ms - systime_get_ms());
+
+        *left_ms = (left > 0) ? (uint32_t)left : 0;
+        return VIEW_PAUSED;
+    }
+    return VIEW_SIGNAL;
+}
+
+bool scan_card_shown(const scan_t *scan)
+{
+    return scan->active || scan->stopped;
+}
+
+void scan_card_fill(const scan_t *scan, scan_card_t *card, char *title, size_t size)
+{
+    uint32_t left_ms;
+    int view = view_of(scan, &left_ms);
+    uint32_t pause_ms = settings.scan_delay * 1000U;
+
+    memset(card, 0, sizeof(*card));
+    card->title = title;
+    card->bar = -1;
+    switch (view) {
+        case VIEW_SCANNING_UP:
+        case VIEW_SCANNING_DOWN:
+            card->colour = THEME_COLOUR_WARNING;
+            card->arrow = (int8_t)((view == VIEW_SCANNING_UP) ? 1 : -1);
+            snprintf(title, size, "%s", text(TEXT_SCAN_SCANNING));
+            card->hint = text(TEXT_SCAN_HINT_SCANNING);
+            break;
+        case VIEW_PAUSED:
+            card->colour = THEME_COLOUR_RX;
+            snprintf(title, size, "%s %lu s", text(TEXT_SCAN_PAUSED), (unsigned long)((left_ms + 999) / 1000));
+            card->hint = text(TEXT_SCAN_HINT_SIGNAL);
+            card->bar = (int16_t)((pause_ms > 0) ? (((left_ms > pause_ms) ? pause_ms : left_ms) * 1000U / pause_ms)
+                                                 : -1);
+            break;
+        case VIEW_HELD:
+            card->colour = THEME_COLOUR_ACCENT;
+            snprintf(title, size, "%s", text(TEXT_SCAN_PAUSED));
+            card->hint = text(TEXT_SCAN_HINT_SIGNAL);
+            break;
+        case VIEW_SIGNAL:
+            card->colour = THEME_COLOUR_RX;
+            snprintf(title, size, "%s", text(TEXT_SCAN_SIGNAL));
+            card->hint = text(TEXT_SCAN_HINT_SIGNAL);
+            break;
+        default:
+            card->colour = THEME_COLOUR_TEXT_LABEL;
+            snprintf(title, size, "%s", text(TEXT_SCAN_STOPPED));
+            card->hint = text(TEXT_SCAN_HINT_STOPPED);
+            break;
+    }
+}
+
+bool scan_view_changed(scan_t *scan)
+{
+    uint32_t left_ms;
+    int view = view_of(scan, &left_ms);
+    uint32_t seconds = (left_ms + 999) / 1000;
+    uint8_t code = (uint8_t)((view * 32) + ((seconds > 31) ? 31 : seconds));
+
+    if (code == scan->view) {
+        return false;
+    }
+    scan->view = code;
+    return true;
 }
 
 /* Nuisance delete */

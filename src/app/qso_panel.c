@@ -89,7 +89,7 @@ static void draw_frequencies(int32_t card_bottom)
     const int32_t baseline = top + font_roboto17.ascent;
     char shown[16];
 
-    if (!fb_strip_hits(card_bottom - FOOT_LINE - 2, card_bottom) || !radio_get_channel(&channel) ||
+    if (!fb_window_rows(card_bottom - FOOT_LINE - 2, card_bottom) || !radio_get_channel(&channel) ||
         (!vfo_screen_is_home() && extra_option(EXTRA_OPTION_HIDE_FREQUENCY))) {
         return;
     }
@@ -150,7 +150,7 @@ static void caller_text(uint32_t id, char *out, size_t size)
     // Search all last heard entries for this ID (not just position 0) because the
     // talker alias arrives in a separate LC block and may not be at position 0 yet
     for (int i = 0; i < last_heard_count(); i++) {
-        if (last_heard_get(i, &entry) && (entry.id == id)) {
+        if (last_heard_get(i, &entry) && !last_heard_is_callsign(&entry) && (entry.id == id)) {
             bool alias = (entry.talker_alias[0] != 0) && (dmr_ids_talker_alias_first() || (entry.text[0] == 0));
 
             snprintf(out, size, "%s", alias ? entry.talker_alias : entry.text);
@@ -211,8 +211,9 @@ static void group_name(uint32_t tg, char *out, size_t size)
     }
 }
 
+// lookup: the caller looked up in the DMR IDs (its name, place, country: dmr_ids_lookup_for()), else its ID alone
 static void draw(const dmr_call_t *call, const char *mode, const char *status_item, const char *bottom_right,
-                 const char *channel_name, const char *power, const char *tg_right)
+                 const char *channel_name, const char *power, const char *tg_right, bool lookup)
 {
     bool private_call = ((call->tg_or_pc >> 24) == LAST_HEARD_PC_FLAG);
     uint32_t called = call->tg_or_pc & 0xFFFFFF;
@@ -240,7 +241,10 @@ static void draw(const dmr_call_t *call, const char *mode, const char *status_it
     }
     bars_draw_status(&status);
 
-    caller_text(call->source, caller, sizeof(caller));
+    caller[0] = '\0';
+    if (lookup) {
+        caller_text(call->source, caller, sizeof(caller));
+    }
     // no identity: source 0 or the all-call address (only P25 draws such a call: an LDU1 without a source, #324;
     // the DMR and NXDN screens draw none with source 0)
     if ((call->source == 0) || (call->source == ALL_CALL)) {
@@ -286,21 +290,23 @@ static void draw(const dmr_call_t *call, const char *mode, const char *status_it
     draw_text(IN_X, CALLSIGN_Y + (font_roboto44_bold.ascent - call_font->ascent), callsign, call_font, FONT_ALIGN_LEFT,
               THEME_COLOUR_TEXT);
 
-    look_up(call->source);
+    if (lookup) {
+        look_up(call->source);
+    }
     details[DETAIL_NAME] = rest;
     place[0] = '\0';
-    if (info_found && !extra_option(EXTRA_OPTION_HIDE_CALLER_PLACE) && (info.city[0] || info.state[0])) {
+    if (lookup && info_found && !extra_option(EXTRA_OPTION_HIDE_CALLER_PLACE) && (info.city[0] || info.state[0])) {
         snprintf(place, sizeof(place), "%.47s%s%.45s", info.city, ((info.city[0] && info.state[0]) ? ", " : ""),
                  info.state);
     }
     details[DETAIL_PLACE] = place;
-    details[DETAIL_COUNTRY] = country;
+    details[DETAIL_COUNTRY] = lookup ? country : ""; // the country from a DMR ID's digits
 
     // The caller's position (ETSI GPS Info LC), when the call carries it: on the country's line, on the right (its
     // icon, the distance and direction, or the coordinates), the country before it
     int32_t country_width = in_width;
 
-    if (call->has_location && fb_strip_hits(DETAIL_Y[DETAIL_COUNTRY] - 4, DETAIL_Y[DETAIL_COUNTRY] + 28)) {
+    if (call->has_location && fb_window_rows(DETAIL_Y[DETAIL_COUNTRY] - 4, DETAIL_Y[DETAIL_COUNTRY] + 28)) {
         const font_t *font = DETAIL_FONTS[DETAIL_COUNTRY];
         int32_t right = IN_X + in_width;
 
@@ -341,7 +347,7 @@ void qso_panel_draw(const dmr_call_t *call, const char *channel_name, uint8_t co
     char ts_cc[16];
 
     snprintf(ts_cc, sizeof(ts_cc), "TS%d  CC%u", call->timeslot + 1, (unsigned)colour_code);
-    draw(call, "DMR", NULL, ts_cc, channel_name, power, NULL);
+    draw(call, "DMR", NULL, ts_cc, channel_name, power, NULL, true);
 }
 
 void qso_panel_draw_p25(const p25_call_t *call, const char *channel_name, const char *power)
@@ -358,7 +364,8 @@ void qso_panel_draw_p25(const p25_call_t *call, const char *channel_name, const 
         snprintf(voice, sizeof(voice), "%lu.%04lu", (unsigned long)(call->voice_freq / 100000),
                  (unsigned long)((call->voice_freq % 100000) / 10));
     }
-    draw(&shown, "P25", call->voice_freq ? voice : NULL, NULL, channel_name, power, nac_text);
+    draw(&shown, "P25", call->voice_freq ? voice : NULL, NULL, channel_name, power, nac_text,
+         dmr_ids_lookup_for(CODEPLUG_MODE_P25));
 }
 
 // a call of a mode with callsigns (M17, YSF, D-STAR): src ("" not known yet: the mode's name shown dimmed), to,
@@ -430,5 +437,5 @@ void qso_panel_draw_nxdn(const nxdn_call_t *call, const char *channel_name, cons
     char ran_text[12];
 
     snprintf(ran_text, sizeof(ran_text), "RAN %u", (unsigned)call->ran);
-    draw(&shown, "NXDN", NULL, NULL, channel_name, power, ran_text);
+    draw(&shown, "NXDN", NULL, NULL, channel_name, power, ran_text, dmr_ids_lookup_for(CODEPLUG_MODE_NXDN));
 }

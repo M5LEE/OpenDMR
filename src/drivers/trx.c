@@ -155,6 +155,16 @@ void trx_set_demod(trx_demod_t new_demod)
     drv->set_demod(new_demod);
 }
 
+void trx_am_gain_reset(void)
+{
+    drv->am_gain_reset();
+}
+
+uint8_t trx_am_gain_step(void)
+{
+    return drv->am_gain_step();
+}
+
 // The demodulator as FM first (as after the power on): SSB left the IF (0x3D) at 0, which the DMR settings don't
 // write; so (with the AFC off, as it was in SSB then), a weak (-116 dBm) transmission's first DMR burst (a direct
 // call's only voice LC header) was never received, after any visit to USB / LSB until a restart (2026-11-21)
@@ -261,12 +271,12 @@ void trx_tx_fsk(const uint8_t *data, uint32_t length, bool wide)
 
 /* Receive */
 
-void RAM_CODE trx_af_out(bool on)
+void trx_af_out(bool on)
 {
     drv->af_out(on);
 }
 
-void RAM_CODE trx_read_signal(uint8_t *signal, uint8_t *noise)
+void trx_read_signal(uint8_t *signal, uint8_t *noise)
 {
     drv->read_signal(signal, noise);
 }
@@ -281,7 +291,7 @@ void trx_set_tx_tone(uint16_t tone)
     drv->set_tx_tone(tone);
 }
 
-bool RAM_CODE trx_rx_tone_detected(uint16_t tone)
+bool trx_rx_tone_detected(uint16_t tone)
 {
     return drv->rx_tone_detected(tone);
 }

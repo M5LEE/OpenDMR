@@ -141,7 +141,7 @@ static void draw_frequency(bool tx, uint32_t frequency)
               FONT_ALIGN_LEFT, colour);
     digit_entry_format_frequency(frequency, buffer, sizeof(buffer));
     (void)freq_text_draw(EDGE_IN_X + FREQ_LABEL_W, baseline - style->large->ascent, buffer, style, THEME_COLOUR_TEXT);
-    draw_text(IN_RIGHT, baseline - font_roboto12.ascent, "MHz", &font_roboto12, FONT_ALIGN_RIGHT,
+    draw_text(IN_RIGHT, baseline - FREQ_UNIT_FONT->ascent, "MHz", FREQ_UNIT_FONT, FONT_ALIGN_RIGHT,
               THEME_COLOUR_TEXT_DIM);
 }
 

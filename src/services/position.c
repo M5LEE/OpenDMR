@@ -90,7 +90,7 @@ void position_range(int32_t latitude1_e5, int32_t longitude1_e5, int32_t latitud
     *bearing = (uint16_t)((int)(b + 0.5) % 360);
 }
 
-static const char *direction(uint16_t bearing)
+const char *position_direction(uint16_t bearing)
 {
     static const char *names[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
 
@@ -99,30 +99,45 @@ static const char *direction(uint16_t bearing)
 
 // The distance from our position as one string; false: ours is not known. compact: no space before the unit, for a
 // list row ("12.3km NE").
-static bool format_distance(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5, bool compact)
+bool position_from_own(int32_t latitude_e5, int32_t longitude_e5, uint32_t *metres, uint16_t *bearing)
 {
     int32_t own_lat, own_lon;
-    uint32_t metres;
-    uint16_t bearing;
 
     if (!position_own(&own_lat, &own_lon)) {
         return false;
     }
-    position_range(own_lat, own_lon, latitude_e5, longitude_e5, &metres, &bearing);
+    position_range(own_lat, own_lon, latitude_e5, longitude_e5, metres, bearing);
+    return true;
+}
+
+void position_format_metres(char *out, size_t size, uint32_t metres, bool compact)
+{
     if (metres < 1000) {
-        snprintf(out, size, (compact ? "%lum %s" : "%lu m %s"), (unsigned long)metres, direction(bearing));
+        snprintf(out, size, (compact ? "%lum" : "%lu m"), (unsigned long)metres);
     } else if (metres < 10000) {
-        snprintf(out, size, (compact ? "%lu.%lukm %s" : "%lu.%lu km %s"), (unsigned long)(metres / 1000),
-                 (unsigned long)((metres % 1000) / 100), direction(bearing));
+        snprintf(out, size, (compact ? "%lu.%lukm" : "%lu.%lu km"), (unsigned long)(metres / 1000),
+                 (unsigned long)((metres % 1000) / 100));
     } else {
-        snprintf(out, size, (compact ? "%lukm %s" : "%lu km %s"), (unsigned long)(metres / 1000),
-                 direction(bearing));
+        snprintf(out, size, (compact ? "%lukm" : "%lu km"), (unsigned long)(metres / 1000));
     }
+}
+
+static bool format_distance(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5, bool compact)
+{
+    uint32_t metres;
+    uint16_t bearing;
+    char distance[16];
+
+    if (!position_from_own(latitude_e5, longitude_e5, &metres, &bearing)) {
+        return false;
+    }
+    position_format_metres(distance, sizeof(distance), metres, compact);
+    snprintf(out, size, "%s %s", distance, position_direction(bearing));
     return true;
 }
 
 // "34.6037S 58.3816W" (4 decimals) or "34.60S 58.38W" (2 decimals)
-static void format_coordinates(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5, bool full)
+void position_format_coordinates(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5, bool full)
 {
     uint32_t lat = (uint32_t)((latitude_e5 < 0) ? -latitude_e5 : latitude_e5);
     uint32_t lon = (uint32_t)((longitude_e5 < 0) ? -longitude_e5 : longitude_e5);
@@ -137,7 +152,7 @@ static void format_coordinates(char *out, size_t size, int32_t latitude_e5, int3
 static void format_position(char *out, size_t size, int32_t latitude_e5, int32_t longitude_e5, bool full_coordinates)
 {
     if (!format_distance(out, size, latitude_e5, longitude_e5, !full_coordinates)) {
-        format_coordinates(out, size, latitude_e5, longitude_e5, full_coordinates);
+        position_format_coordinates(out, size, latitude_e5, longitude_e5, full_coordinates);
     }
 }
 
