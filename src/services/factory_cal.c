@@ -40,15 +40,19 @@
 #define SEARCH_END    0xC9000
 #define SECTOR_SIZE   4096
 #define SECTOR_TAG    0x02
-#define AT_OSC_TUNE   0x016
-#define AT_UHF_BIAS   0x017
-#define AT_RX_ADJUST  0x027
-#define AT_UHF_POWER  0x040
-#define AT_VHF_BIAS   0x0A6
-#define AT_VHF_POWER  0x0D0
-#define AT_RX_LEVELS  0x20A
-#define AT_UHF_FREQS  0x300
-#define AT_VHF_FREQS  0x328
+#define AT_OSC_TUNE      0x016
+#define AT_UHF_BIAS      0x017
+#define AT_UHF_DEVIATION 0x01C
+#define AT_RX_ADJUST     0x027
+#define AT_UHF_POWER     0x040
+#define AT_VHF_BIAS      0x0A6
+#define AT_VHF_DEVIATION 0x0AB
+#define AT_VHF_POWER     0x0D0
+#define AT_RX_LEVELS     0x20A
+#define AT_UHF_FREQS     0x300
+#define AT_UHF_TX_FREQS  0x314
+#define AT_VHF_FREQS     0x328
+#define AT_VHF_TX_FREQS  0x33C
 #define UHF_FIRST_MIN 38000000UL // 10 Hz units: the sanity check of the main firmware
 #define UHF_FIRST_MAX 48000000UL
 #define VHF_FIRST_MIN 13000000UL
@@ -119,7 +123,9 @@ static bool read_freqs(uint32_t sector, uint32_t at, uint32_t *freqs)
 static bool read_sector(uint32_t sector)
 {
     if (!read_freqs(sector, AT_UHF_FREQS, cal.freqs[FACTORY_CAL_UHF]) ||
-        !read_freqs(sector, AT_VHF_FREQS, cal.freqs[FACTORY_CAL_VHF])) {
+        !read_freqs(sector, AT_VHF_FREQS, cal.freqs[FACTORY_CAL_VHF]) ||
+        !read_freqs(sector, AT_UHF_TX_FREQS, cal.tx_freqs[FACTORY_CAL_UHF]) ||
+        !read_freqs(sector, AT_VHF_TX_FREQS, cal.tx_freqs[FACTORY_CAL_VHF])) {
         return false;
     }
     if ((cal.freqs[FACTORY_CAL_UHF][0] < UHF_FIRST_MIN) || (cal.freqs[FACTORY_CAL_UHF][0] > UHF_FIRST_MAX) ||
@@ -138,7 +144,11 @@ static bool read_sector(uint32_t sector)
            flash_read_raw(sector + AT_UHF_POWER, cal.power[FACTORY_CAL_UHF], sizeof(cal.power[FACTORY_CAL_UHF])) &&
            flash_read_raw(sector + AT_VHF_POWER, cal.power[FACTORY_CAL_VHF], sizeof(cal.power[FACTORY_CAL_VHF])) &&
            flash_read_raw(sector + AT_UHF_BIAS, cal.bias[FACTORY_CAL_UHF], sizeof(cal.bias[FACTORY_CAL_UHF])) &&
-           flash_read_raw(sector + AT_VHF_BIAS, cal.bias[FACTORY_CAL_VHF], sizeof(cal.bias[FACTORY_CAL_VHF]));
+           flash_read_raw(sector + AT_VHF_BIAS, cal.bias[FACTORY_CAL_VHF], sizeof(cal.bias[FACTORY_CAL_VHF])) &&
+           flash_read_raw(sector + AT_UHF_DEVIATION, cal.deviation[FACTORY_CAL_UHF],
+                          sizeof(cal.deviation[FACTORY_CAL_UHF])) &&
+           flash_read_raw(sector + AT_VHF_DEVIATION, cal.deviation[FACTORY_CAL_VHF],
+                          sizeof(cal.deviation[FACTORY_CAL_VHF]));
 }
 
 static bool is_table(uint32_t sector)
@@ -300,4 +310,35 @@ void factory_cal_pa_drive(uint32_t frequency, uint16_t drive[FACTORY_CAL_LEVELS]
         drive[level] =
             (uint16_t)CLAMP(lower + (int32_t)(((int64_t)(upper - lower) * remainder) / step), 0, PA_DRIVE_MAX);
     }
+}
+
+// The stock firmware's reading (after RadioFoundry, drivers/cal/baofeng/baofeng_cal.c bf_cal_tx_byte()): UHF above
+// 200 MHz, the frequency kept to the TX points, the byte at points 0, 2 and 4 moved toward the next one by the part of
+// the way, truncated toward the lower point's byte
+static uint8_t deviation_between(uint32_t f, uint32_t f_lo, uint8_t b_lo, uint32_t f_hi, uint8_t b_hi)
+{
+    if (f_hi <= f_lo) {
+        return b_lo;
+    }
+    int32_t diff = (int32_t)b_hi - (int32_t)b_lo;
+    int32_t delta = (int32_t)(((int64_t)(f - f_lo) * diff) / (int64_t)(f_hi - f_lo)); // toward zero: toward b_lo
+
+    return (uint8_t)CLAMP(b_lo + delta, 0, 255);
+}
+
+uint8_t factory_cal_fm_deviation(uint32_t frequency)
+{
+    if (!cal.valid || (cal.source == FACTORY_CAL_FROM_DEFAULT)) {
+        return 0;
+    }
+
+    int band = (frequency > 20000000) ? FACTORY_CAL_UHF : FACTORY_CAL_VHF;
+    const uint32_t *p = cal.tx_freqs[band];
+    const uint8_t *b = cal.deviation[band];
+    uint32_t f = CLAMP(frequency, p[0], p[4]);
+
+    if ((b[0] == 0xFF) || (b[0] == 0x00)) { // never written
+        return 0;
+    }
+    return (f <= p[2]) ? deviation_between(f, p[0], b[0], p[2], b[1]) : deviation_between(f, p[2], b[1], p[4], b[2]);
 }

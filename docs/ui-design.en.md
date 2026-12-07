@@ -101,10 +101,11 @@ theme in Display options, not single colours:
 
 ### 4.2 Fonts
 
-- Digits and Latin: Roboto Condensed, made by `tools/fonts/mkfont.py`, 16 grey levels, in the program flash; drawn
+- Digits and Latin: Roboto Condensed (Medium for the text sizes, 12 - 22 px, Bold for the large ones; Regular looked
+  faint on the screen), made by `tools/fonts/regen_fonts.py`, 16 grey levels, in the program flash; drawn
   without them up to 22 px (see 4.1);
-- Chinese: Noto Sans SC cut down to GB2312, made by `tools/fonts/mkfont_pack.py`: 17 px (all of GB2312) and 32 px bold
-  (3755 common characters), 4 bit anti-aliased, a font file (2.6 MB) in the data flash, written by
+- Chinese: Noto Sans SC cut down to GB2312, made by `tools/fonts/mkfont_pack.py`: 17 px Medium (all of GB2312) and 24 and
+  32 px bold (3755 common characters), 4 bit anti-aliased, a font file (3.8 MB) in the data flash, written by
   the CPS (docs/i18n.en.md);
 - Sizes: 13 (status bar, bottom bar, units), 17 (lists, labels), 20 (frequency, talk group), 32~44 bold
   (channel name, caller, timer, large frequency).

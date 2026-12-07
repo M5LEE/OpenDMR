@@ -508,6 +508,11 @@ Version (git commit), build time, chip, model, credits.
 <img src="manual/en/last-heard.png" alt="Last heard">
 
 Two lines a call: the caller (callsign and name, or ID), the talk group and timeslot, how long ago on the right.
+A caller whose position is known shows it after the timeslot: the distance and direction from your position, or its
+coordinates. The position comes from the call's GPS Info, or from an LRRP location report (the data packet MOTOTRBO,
+Hytera, AnyTone and TYT radios with GPS send, and OpenDMR's own APRS over DMR) sent to you or to a talk group the
+receive filters take. A report only updates the position of a station already in the list (its talk group and place
+stay); a station not there yet is added. Receive only: location requests are not answered.
 ▲ ▼ move (SK2 + ▲ ▼: first / last); menu key: transmit to that talk group from now on (SK2 + menu key: a private
 call to the caller); **#** held clears the list.
 

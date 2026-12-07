@@ -85,6 +85,7 @@ typedef struct {
     void (*transmit_prepare)(void);
     void (*tx_on)(void); // FM, from idle
     void (*set_mic_gain)(uint8_t gain);
+    void (*fm_tx_cal)(uint8_t deviation); // FM, after transmit_prepare: the factory deviation byte (not 0)
 
     /* DMR */
     void (*dmr_burst_tx)(uint32_t frequency); // each burst, from the DMR engine's interrupt

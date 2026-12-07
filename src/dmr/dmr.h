@@ -86,6 +86,10 @@ void dmr_engine_transmit(bool on);
 bool dmr_engine_transmitting(void);
 void dmr_lc_heard(const uint8_t lc[9], uint8_t timeslot); // a Full LC heard (9 bytes) on timeslot 0 / 1
 void dmr_call_over(void);                                 // the call heard ended
+// A position from a data packet (dmr_soft.c: an LRRP report) from source to destination (a talk group when group),
+// on timeslot 0 / 1: to Last heard if the receive filters take it, as a text message
+void dmr_location_heard(uint32_t source, uint32_t destination, bool group, uint8_t timeslot, int32_t latitude_e5,
+                        int32_t longitude_e5);
 void dmr_soft_call_beeps(bool begin); // the software receiver's call began / ended: the receive beeps (dmr.c)
 void dmr_soft_tick(void);             // the engine's task while the software receiver runs: those beeps played
 

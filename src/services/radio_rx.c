@@ -234,6 +234,14 @@ static bool aprs_rx_rule(const codeplug_channel_t *c)
     return (aprs_rx_config_freq == 0) || (aprs_rx_config_freq == c->rx_freq);
 }
 
+// The FD6818's audio out with the squelch closed: muted, but on for the APRS receiver on an FM channel (#393). It
+// decodes the baseband, so a muted audio out left it deaf until the squelch opened, at a high squelch level not even
+// under a strong packet; the speaker stays quiet, its amplifier off until the squelch opens
+static bool af_out_closed(void)
+{
+    return rs.aprs_running && is_fm();
+}
+
 // Started or stopped as the channel and the requests want it (the radio task: set up, each receive tick)
 void aprs_rx_update(void)
 {
@@ -248,6 +256,9 @@ void aprs_rx_update(void)
     } else {
         aprs_radio_stop();
         rs.aprs_running = false;
+    }
+    if (is_fm() && !rs.is_transmitting) {
+        trx_af_out(rs.has_carrier || af_out_closed());
     }
     taskENTER_CRITICAL();
     audio_sw_fm = is_analog() && !rs.aprs_running;
@@ -279,7 +290,7 @@ void post_signal(void)
 void squelch_close(void)
 {
     audio_amp(false);
-    trx_af_out(false);
+    trx_af_out(af_out_closed());
     leds_green(false);
     if (rs.has_carrier || rs.speaker_open) {
         rs.has_carrier = false;
@@ -619,9 +630,11 @@ void rx_beep_end_check(void)
 }
 
 // A digital channel with a signal on it (dmr_signal()): any, whatever its colour code or timeslot (the FM broadcast
-// radio makes way for it: the channel is not received while the radio plays, broadcast_check())
-#define DIGITAL_BUSY_DBM (-105)
-#define DIGITAL_FREE_DBM (-110)
+// radio makes way for it: the channel is not received while the radio plays, broadcast_check()). Measured from the
+// channel's noise floor, not in dBm: a radio's floor can sit at -107 dBm, where a fixed -105 / -110 took a noise peak
+// for a call and never saw the channel free again (#398)
+#define DIGITAL_BUSY_DB (8) // over the floor: a signal
+#define DIGITAL_FREE_DB (4) // under this again: none
 static volatile bool digital_carrier = false;
 
 bool radio_channel_busy(void)
@@ -678,6 +691,45 @@ void broadcast_check(void)
 // DMR_PEAK_SAMPLES readings (100 ms at SAMPLE_MS: always one in the 30 ms slot of every 60 ms), not their average
 #define DMR_PEAK_SAMPLES 4
 
+// The noise floor under the busy check: the lowest peak, followed down at once and up by 1 dB a second.
+// - Not up under a signal: a long call doesn't become the floor. A peak between the two levels still lifts it, or a
+//   floor taken from one low reading would hold the channel busy on noise.
+// - Taken again on another frequency only, not after a pause in the readings (another mode, the power saving): the
+//   receiver may wake under a call, which would become the floor.
+// - The readings just after the receiver was tuned or started are low (measured: 6 dB under the floor): none taken
+//   for FLOOR_SETTLE_MS. On another frequency no signal is seen meanwhile (UINT8_MAX over any peak); after a pause
+//   the floor kept still tells one at once.
+#define FLOOR_RISE_MS   1000
+#define FLOOR_SETTLE_MS 500
+#define FLOOR_PAUSE_MS  (4 * SAMPLE_MS)
+
+static uint8_t noise_floor(uint8_t peak)
+{
+    static uint8_t level;
+    static uint32_t level_freq;
+    static TickType_t read_at, tuned_at, risen_at;
+    TickType_t now = xTaskGetTickCount();
+
+    if (rs.channel.rx_freq != level_freq) {
+        level_freq = rs.channel.rx_freq;
+        level = UINT8_MAX;
+        tuned_at = now;
+    } else if ((now - read_at) >= pdMS_TO_TICKS(FLOOR_PAUSE_MS)) {
+        tuned_at = now;
+    }
+    read_at = now;
+    if ((now - tuned_at) < pdMS_TO_TICKS(FLOOR_SETTLE_MS)) {
+        // settling (then, on another frequency, the first reading is the floor: peak <= UINT8_MAX)
+    } else if (peak <= level) {
+        level = peak;
+        risen_at = now;
+    } else if ((peak < level + DIGITAL_BUSY_DB) && ((now - risen_at) >= pdMS_TO_TICKS(FLOOR_RISE_MS))) {
+        level++;
+        risen_at = now;
+    }
+    return level;
+}
+
 void dmr_signal(void)
 {
     static uint8_t recent[DMR_PEAK_SAMPLES];
@@ -696,8 +748,8 @@ void dmr_signal(void)
     }
     add_sample(peak);
 
-    int dbm = (int)peak - ((rs.channel.rx_freq >= UHF_FROM) ? 167 : 177);
-    bool carrier = (dbm >= DIGITAL_BUSY_DBM) || (digital_carrier && (dbm >= DIGITAL_FREE_DBM));
+    int over = (int)peak - (int)noise_floor(peak); // dB: 1 dB a unit
+    bool carrier = (over >= DIGITAL_BUSY_DB) || (digital_carrier && (over >= DIGITAL_FREE_DB));
 
     if (carrier != digital_carrier) {
         digital_carrier = carrier;

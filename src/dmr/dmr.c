@@ -575,6 +575,29 @@ void dmr_lc_heard(const uint8_t lc[9], uint8_t timeslot)
     take_lc(lc, timeslot);
 }
 
+// A position a data packet carried (an LRRP report, dmr_soft.c), taken as a text message is: to us, or to a talk group
+// the receive filters take. Only the position of a sender already in Last heard changes (its call, talk group and
+// place in the list stay); a new one is added as a data call to that destination. The caller panel shows it too when
+// that sender is the call shown.
+void dmr_location_heard(uint32_t source, uint32_t destination, bool group, uint8_t timeslot, int32_t latitude_e5,
+                        int32_t longitude_e5)
+{
+    if (group ? !dmr_tg_filter(destination, source) : (destination != trxDMRID)) {
+        return;
+    }
+    if (!last_heard_set_location(source, latitude_e5, longitude_e5)) {
+        last_heard_add(source, ((uint32_t)(group ? FLCO_GROUP : FLCO_PRIVATE) << 24) | destination, timeslot,
+                       caller_text(source));
+        last_heard_set_location(source, latitude_e5, longitude_e5);
+    }
+    if (call_shown && (call.source == source)) {
+        call.has_location = true;
+        call.latitude_e5 = latitude_e5;
+        call.longitude_e5 = longitude_e5;
+        post();
+    }
+}
+
 void dmr_call_over(void)
 {
     if (call_shown || (uiDataGlobal.displayQSOState == QSO_DISPLAY_CALLER_DATA)) {

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Builds the font files the CPS writes to the DM-32 (docs/i18n.en.md 2): the glyphs the firmware's own Roboto fonts
 (ASCII, Latin-1) do not have. Today one, "cjk", from Noto Sans SC (OFL):
-  17 px      all of GB2312 (6763 hanzi, 682 symbols), for the text lines
+  17 px      all of GB2312 (6763 hanzi, 682 symbols), for the text lines; Medium: Regular's one-pixel strokes
+             looked faint and blurred on the radio
   24 px and 32 px bold the 3755 common hanzi (GB2312 level 1) and the symbols, for the large names (24 px: a dual
   watch path's); the others fall back to 17 px
   and the GB2312 to Unicode table for the names in the codeplug. About 3.75 MB.
@@ -137,7 +138,7 @@ def main():
     common = sorted(set(c for i, c in enumerate(table) if c and ((i // 94) + 0xA1) < 0xD8))
     body = bytearray()
     entries = []
-    for size, weight, codes in ((17, 'Regular', all_codes), (24, 'Bold', common), (32, 'Bold', common)):
+    for size, weight, codes in ((17, 'Medium', all_codes), (24, 'Bold', common), (32, 'Bold', common)):
         data = build_font(size, weight, codes)
         entries.append((HEADER_SIZE + len(body), len(codes), size, weight == 'Bold'))
         body += data

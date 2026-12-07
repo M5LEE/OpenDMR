@@ -85,6 +85,7 @@
 #include "dmr_soft.h"
 #include "ambe.h"
 #include "dmr_data.h"
+#include "lrrp.h"
 #include "sms.h"
 
 #define PCM_FRAMES    16  // 320 ms of decoded voice
@@ -305,11 +306,19 @@ static void data_packet(int ts, data_rx_t *d)
     e->length = (uint16_t)(ok ? (len - pad) : len);
     memcpy(e->data, d->data, (size_t)((e->length < (int)sizeof(e->data)) ? e->length : (int)sizeof(e->data)));
     dmr_soft_data_log_n++;
-    if (ok) { // to the text messages (sms.c: decoded and queued, stored later by the input task)
+    if (ok) { // a position report (LRRP) to Last heard, the rest to the text messages (sms.c: decoded and queued,
+              // stored later by the input task)
         dmr_data_rx_t p = {.dpf = dpf, .sap = d->head[1] >> 4, .group = e->group, .dst = e->dst, .src = e->src,
                            .data = d->data, .length = len - pad};
+        lrrp_report_t r;
         memcpy(p.head, d->head, sizeof(p.head));
-        sms_dmr_packet(ts, &p);
+        if (lrrp_decode_packet(&p, &r)) {
+            if (r.has_position) {
+                dmr_location_heard(p.src, p.dst, p.group, (uint8_t)ts, r.latitude_e5, r.longitude_e5);
+            }
+        } else {
+            sms_dmr_packet(ts, &p);
+        }
     }
 }
 

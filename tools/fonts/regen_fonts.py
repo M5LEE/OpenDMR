@@ -13,15 +13,16 @@ TTF = os.path.join(HERE, 'ttf', 'RobotoCondensed-VF.ttf')
 SAIRA = os.path.join(HERE, 'ttf', 'Saira-VF.ttf')
 MKFONT = os.path.join(HERE, 'mkfont.py')
 
-# (variable_name, size, weight, extra_args)
+# (variable_name, size, weight, extra_args). Medium, not Regular, for the text sizes: Regular's strokes looked faint on the
+# radio, beside the Medium Chinese font (mkfont_pack.py)
 FONTS = [
-    ('font_roboto12', 12, 'Regular', ['--latin-ext']),
+    ('font_roboto12', 12, 'Medium', ['--latin-ext']),
     ('font_roboto12_bold', 12, 'Bold', ['--latin-ext']),
-    ('font_roboto14', 14, 'Regular', ['--latin-ext']),
-    ('font_roboto17', 17, 'Regular', ['--latin-ext']),
+    ('font_roboto14', 14, 'Medium', ['--latin-ext']),
+    ('font_roboto17', 17, 'Medium', ['--latin-ext']),
     ('font_roboto17_bold', 17, 'Bold', ['--latin-ext']),
-    ('font_roboto20', 20, 'Regular', ['--latin-ext']),
-    ('font_roboto22', 22, 'Regular', ['--latin-ext']),
+    ('font_roboto20', 20, 'Medium', ['--latin-ext']),
+    ('font_roboto22', 22, 'Medium', ['--latin-ext']),
     ('font_roboto24_bold', 24, 'Bold', ['--latin-ext']),  # dual watch: a path's channel name
     ('font_roboto32_bold', 32, 'Bold', ['--latin-ext']),
     ('font_roboto44_bold', 44, 'Bold', []),  # ASCII only: times, frequencies, callsigns (qso_panel.c: 32 px otherwise)

@@ -128,6 +128,7 @@ void transmit_on(void)
     trx_set_frequency(tx, wide);
     lna(false, 0);
     trx_transmit_prepare();
+    trx_fm_tx_cal(factory_cal_fm_deviation(tx));
     trx_set_mic_gain(settings.mic_gain_fm); // the FM mic goes to the FD6818 (the codec gain is the DMR one)
     modem_fm_transmit(wide, settings.mic_gain_fm);
     gpio_output(PIN_MIC_MUT, true); // the mic to the FD6818 (low: to the modem, DMR)

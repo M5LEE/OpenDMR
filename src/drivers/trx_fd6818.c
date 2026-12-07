@@ -146,6 +146,13 @@ static void transmit_prepare(void)
     trx_spi_write(0x37, REG_37_TX);
 }
 
+// FM transmit: 0x40 = 0x3400 + the factory byte, as the stock firmware (RadioFoundry hardware-dm32.md 8.10; the fixed
+// 0x34EA of transmit_prepare() is this with the radios here at UHF)
+static void fm_tx_cal(uint8_t deviation)
+{
+    trx_spi_write(0x40, (uint16_t)(0x3400 + deviation));
+}
+
 static void tx_on(void)
 {
     trx_spi_write(REG_CONTROL, CONTROL_TX);
@@ -210,6 +217,7 @@ trx_driver_t trx_fd6818 = {
     .transmit_prepare = transmit_prepare,
     .tx_on = tx_on,
     .set_mic_gain = fd68xx_set_mic_gain,
+    .fm_tx_cal = fm_tx_cal,
 
     .dmr_burst_tx = dmr_burst_tx,
     .dmr_burst_rx = dmr_burst_rx,

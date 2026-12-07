@@ -44,6 +44,8 @@
 #define REG_37        0x9D1F // before each switch to receive or transmit
 #define REG_40        0x34F0 // 0x3480 + the power on calibration byte; the chip sets 0x1A itself
 #define CONTROL_STEP  0x0200 // REG_CONTROL between idle and receive / transmit
+#define REG_7D        0xE900 // receive digital gain 9 (bits 12:8; the FD6818's 3), then the mic step
+#define MIC_STEP_TOP  0x2C   // the stock steps 0x1F 0x22 0x26 0x29 0x2C (the FD6818's 0x16 .. 0x1E): its top at start
 #define REG_50_TX_ON  0xBB20 // 0x50 around the switch to FM transmit
 #define REG_50_TX     0x3B20
 #define AF_DMR        0x6943 // REG_AF in DMR receive: the raw audio out to the baseband
@@ -54,7 +56,7 @@ static const fd68xx_setting_t init_settings[] = {
     {0x28, 0x0A40}, {0x29, 0xAA00}, {0x2A, 0x6600}, {0x2C, 0x0022}, {0x2F, 0x9890}, {0x3A, 0x9A7C}, {0x3E, 0x94C6},
     {0x3F, 0x07FE}, {0x40, 0x34F0}, {0x46, 0x6050}, {0x48, 0xB386}, {0x49, 0x2A32}, {0x4A, 0x5430}, {0x4D, 0xA015},
     {0x4F, 0x2A28}, {0x53, 0x2028}, {0x73, 0x6681}, {0x77, 0x88EF}, {0x7B, 0x73DC}, {0x7E, 0x303E}, {0x4C, 0xE520},
-    {0x4E, 0x1F10}, {0x36, 0x003F}, {0x09, 0x006F}, {0x09, 0x106B}, {0x09, 0x2067}, {0x09, 0x3062}, {0x09, 0x4050},
+    {0x4E, 0x1F10}, {0x36, 0x003F}, {0x7D, REG_7D | MIC_STEP_TOP}, {0x09, 0x006F}, {0x09, 0x106B}, {0x09, 0x2067}, {0x09, 0x3062}, {0x09, 0x4050},
     {0x09, 0x5047}, {0x09, 0x603A}, {0x09, 0x702C}, {0x09, 0x8041}, {0x09, 0x9037}, {0x09, 0xA025}, {0x09, 0xB017},
     {0x09, 0xC0E4}, {0x09, 0xD0CB}, {0x09, 0xE0B5}, {0x09, 0xF09F}, {0x21, 0x06D8}, {0x24, 0x8C7E},
 };
@@ -135,6 +137,21 @@ static void transmit_prepare(void)
     trx_spi_write(0x3F, 0x0000);
     trx_spi_write(0x40, 0x34EA);
     trx_spi_write(0x37, REG_37);
+}
+
+// FM transmit: 0x40 = 0x3480 + the factory byte, as the stock firmware (RadioFoundry hardware-dm32.md 8.10)
+static void fm_tx_cal(uint8_t deviation)
+{
+    trx_spi_write(0x40, (uint16_t)(0x3480 + deviation));
+}
+
+// The mic sensitivity 0 .. 31 on this chip's steps: (13 x gain - 34) / 8 gives exactly the stock pairs of the two
+// chips (22 0x1F, 24 0x22, 26 0x26, 28 0x29, 30 0x2C), 31 0x2E; the FD6818's own step was 12 under it (#403)
+static void set_mic_gain(uint8_t gain)
+{
+    int step = ((13 * (int)((gain > TRX_MIC_GAIN_MAX) ? TRX_MIC_GAIN_MAX : gain)) - 34) / 8;
+
+    trx_spi_write(0x7D, (uint16_t)(REG_7D | ((step < 0) ? 0 : step)));
 }
 
 static void tx_on(void)
@@ -224,7 +241,8 @@ trx_driver_t trx_fd6818b = {
     .tune = fd68xx_tune, // CONTROL_STEP only from idle (control_on()); tune doesn't go through idle
     .transmit_prepare = transmit_prepare,
     .tx_on = tx_on,
-    .set_mic_gain = fd68xx_set_mic_gain,
+    .set_mic_gain = set_mic_gain,
+    .fm_tx_cal = fm_tx_cal,
 
     .dmr_burst_tx = dmr_burst_tx,
     .dmr_burst_rx = dmr_burst_rx,

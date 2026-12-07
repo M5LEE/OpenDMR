@@ -71,6 +71,9 @@ void trx_idle(void);          // neither receive nor transmit (the audio muted)
 // FM: the mic sensitivity, 0 .. 31 (settings.mic_gain_fm, 26 the stock default)
 void trx_set_mic_gain(uint8_t gain);
 void trx_transmit_prepare(void);
+// FM, after trx_transmit_prepare(): the deviation from the factory calibration (factory_cal_fm_deviation()); 0: none,
+// the driver's fixed value stays
+void trx_fm_tx_cal(uint8_t deviation);
 void trx_transmit(bool wide);
 void trx_dmr_burst_tx(uint32_t frequency); // DMR, each burst (the stock RF task)
 void trx_dmr_burst_rx(uint32_t frequency);

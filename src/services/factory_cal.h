@@ -38,12 +38,15 @@
 // (the stock CPS Test Mode row in brackets; the whole table: docs/factory-calibration.md):
 //   0x016          reference oscillator tune (TX Freq Adjust)
 //   0x017 - 0x01B  UHF modulation bias at the 5 UHF calibration frequencies (4FSK(400))
+//   0x01C - 0x01E  UHF FM transmit deviation: the FD6818's 0x40 low byte at TX points 0, 2, 4 (Analog Mode)
 //   0x027 - 0x028  receive frequency adjust, little endian (RX Freq Adjust)
 //   0x040 - 0x04E  UHF PA DAC / 16: the stock Low (1 W), Middle (4 W), High (10 W), 5 points each
 //   0x0A6 - 0x0AA  VHF modulation bias (4FSK(136))
+//   0x0AB - 0x0AD  VHF FM transmit deviation
 //   0x0D0 - 0x0DE  VHF PA DAC / 16
 //   0x20A, 0x20B   receive levels: analog (1 - 15), digital (1 - 63)
 //   0x300, 0x328   UHF, VHF calibration frequencies: 5 little endian BCD uint32 each, 10 Hz units
+//   0x314, 0x33C   UHF, VHF TX points (the same frequencies in the tables seen), the deviation's
 // These are all the bytes that differ between two radios; the rest of the table holds the same defaults in both.
 // THE FACTORY SECTOR IS NEVER WRITTEN: a wrong table would break the tuning of the radio.
 //
@@ -53,9 +56,10 @@
 // here: the 4FSK bias averaged, the lower power of each point) and byte 0xFFE of the copy says so (0xFF in the
 // factory tables). The factory table always comes first: one put back is used, and copied, at the next start.
 
-#define FACTORY_CAL_POINTS 5
-#define FACTORY_CAL_LEVELS 3 // the stock Low, Middle, High: rated 1 W, 4 W, 10 W
-#define FACTORY_CAL_COPY   0x10000 // in the window (flash_read()): cable_link.c CPS_CALIBRATION
+#define FACTORY_CAL_POINTS           5
+#define FACTORY_CAL_LEVELS           3 // the stock Low, Middle, High: rated 1 W, 4 W, 10 W
+#define FACTORY_CAL_DEVIATION_POINTS 3
+#define FACTORY_CAL_COPY             0x10000 // in the window (flash_read()): cable_link.c CPS_CALIBRATION
 
 enum {
     FACTORY_CAL_VHF,
@@ -79,6 +83,8 @@ typedef struct {
     uint32_t freqs[FACTORY_CAL_BANDS][FACTORY_CAL_POINTS];                     // 10 Hz units
     uint8_t power[FACTORY_CAL_BANDS][FACTORY_CAL_LEVELS * FACTORY_CAL_POINTS]; // PA DAC / 16, level after level
     uint8_t bias[FACTORY_CAL_BANDS][FACTORY_CAL_POINTS];
+    uint32_t tx_freqs[FACTORY_CAL_BANDS][FACTORY_CAL_POINTS];          // 10 Hz units
+    uint8_t deviation[FACTORY_CAL_BANDS][FACTORY_CAL_DEVIATION_POINTS]; // at TX points 0, 2, 4
 } factory_cal_t;
 
 void factory_cal_init(void); // finds and reads the table (about 200 short reads)
@@ -89,5 +95,8 @@ uint8_t factory_cal_rx_dac_gain(void);             // GCR_DACL, from the digital
 uint16_t factory_cal_mod_bias(uint32_t frequency); // low half of RF_MOD_BIAS_CTRL
 // PA DAC values (0 - 4095) for 1 W, 4 W, 10 W at a frequency, interpolated between the calibration points
 void factory_cal_pa_drive(uint32_t frequency, uint16_t drive[FACTORY_CAL_LEVELS]);
+// The FM transmit deviation at a TX frequency: the byte the stock firmware adds to the FD6818's 0x40 (trx_fm_tx_cal());
+// 0 without one (the default table)
+uint8_t factory_cal_fm_deviation(uint32_t frequency);
 
 #endif

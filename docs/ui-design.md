@@ -91,9 +91,9 @@ DM-32UV 没有橙色键。
 
 ### 4.2 字体
 
-- 数字和英文：Roboto Condensed，`tools/fonts/mkfont.py` 生成，16 级灰度，放在程序 flash；画的时候 22 px 及以下不用灰度（见 4.1）；
-- 中文：思源黑体（Noto Sans SC，裁到 GB2312），`tools/fonts/mkfont_pack.py` 生成 17 px（全部 GB2312）和
-  32 px 粗体（3755 个常用字），4 位抗锯齿，是一个字库文件（2.6 MB），由 CPS 写进数据 flash（docs/i18n.md）；
+- 数字和英文：Roboto Condensed（正文 12~22 px 用 Medium，大字用 Bold；Regular 在屏上太淡），`tools/fonts/regen_fonts.py` 生成，16 级灰度，放在程序 flash；画的时候 22 px 及以下不用灰度（见 4.1）；
+- 中文：思源黑体（Noto Sans SC，裁到 GB2312），`tools/fonts/mkfont_pack.py` 生成 17 px Medium（全部 GB2312）和
+  24、32 px 粗体（3755 个常用字），4 位抗锯齿，是一个字库文件（3.8 MB），由 CPS 写进数据 flash（docs/i18n.md）；
 - 常用字号：13（状态栏、底栏、单位）、17（列表、标签）、20（频率、通话组）、32~44 粗体（信道名、呼号、计时、大字频率）。
 
 ### 4.3 布局骨架

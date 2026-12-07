@@ -208,6 +208,13 @@ void trx_set_mic_gain(uint8_t gain)
     drv->set_mic_gain(gain);
 }
 
+void trx_fm_tx_cal(uint8_t deviation)
+{
+    if (deviation != 0) {
+        drv->fm_tx_cal(deviation);
+    }
+}
+
 void trx_transmit_prepare(void)
 {
     drv->transmit_prepare();
