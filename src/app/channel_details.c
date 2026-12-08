@@ -130,6 +130,7 @@ static int ref;                 // channel_details_current_ref() when it was ope
 static char name[NAME_LENGTH + 1];
 static bool active;    // on screen (the power off puts back what OK didn't keep)
 static bool confirmed; // OK: leave() writes it; else leave() puts it back
+static bool arm_vfo96_on_save; // only the explicit Rx Only row can arm the VFO across this edit
 static bool name_editable; // not for a VFO
 static text_entry_t name_entry;
 static int shift_index;
@@ -232,6 +233,14 @@ static void set_dmr_id(uint32_t id)
 
 /* Values */
 
+static void disarm_nxdn96_on_retune(void)
+{
+    arm_vfo96_on_save = false;
+    if (codeplug_channel_nxdn96(edit)) {
+        (void)codeplug_set_nxdn96_tx(edit, false);
+    }
+}
+
 // Tx = Rx + the next repeater shift (applyShiftOffset())
 static void apply_shift(int direction)
 {
@@ -245,6 +254,9 @@ static void apply_shift(int direction)
     uint32_t tx = edit->rx_freq + (uint32_t)shift;
 
     if (codeplug_frequency_is_valid(tx)) {
+        if (tx != edit->tx_freq) {
+            disarm_nxdn96_on_retune();
+        }
         shift_index = next;
         edit->tx_freq = tx;
     }
@@ -309,6 +321,25 @@ static void step_aprs(int direction)
     }
 }
 
+static void set_nxdn96_rx_only(bool on)
+{
+    arm_vfo96_on_save = false;
+    if (is_vfo()) {
+        // This row controls only the temporary wide-mode arm; leave the persistent VFO Rx Only bit alone.
+        if (on || codeplug_frequency_can_transmit(edit->tx_freq)) {
+            arm_vfo96_on_save = codeplug_set_vfo_nxdn96_tx(edit, !on) && !on;
+        }
+        return;
+    }
+    if (on) {
+        (void)codeplug_set_nxdn96_tx(edit, false);
+        edit->flag4 |= FLAG4_RX_ONLY;
+    } else if (codeplug_nxdn96_simplex(edit) && codeplug_frequency_can_transmit(edit->tx_freq)) {
+        edit->flag4 &= (uint8_t)~FLAG4_RX_ONLY;
+        (void)codeplug_set_nxdn96_tx(edit, true);
+    }
+}
+
 // LEFT (-1) / RIGHT (+1) on an item, as menuChannelDetails.c handleEvent()
 static void change(int item, int direction, bool fast, uint8_t modifiers)
 {
@@ -321,7 +352,7 @@ static void change(int item, int direction, bool fast, uint8_t modifiers)
             apply_shift(direction);
             break;
         case ITEM_MODE: // FM, AM, USB, LSB, DMR (DMR is 12.5 kHz)
-            edit->mode = codeplug_mode_step(edit->mode, direction);
+            codeplug_set_mode(edit, codeplug_mode_step(edit->mode, direction));
             if ((edit->mode == CODEPLUG_MODE_DMR) || (edit->mode == CODEPLUG_MODE_NXDN) ||
                 (edit->mode == CODEPLUG_MODE_M17) || (edit->mode == CODEPLUG_MODE_YSF) ||
                 (edit->mode == CODEPLUG_MODE_DSTAR)) {
@@ -340,6 +371,9 @@ static void change(int item, int direction, bool fast, uint8_t modifiers)
             } else if (is_nxdn()) {
                 uint8_t ran = codeplug_nxdn_ran(edit);
                 step_value(&ran, direction * (fast ? 8 : 1), 0, CODEPLUG_NXDN_RAN_MAX);
+                if (ran != codeplug_nxdn_ran(edit)) {
+                    disarm_nxdn96_on_retune();
+                }
                 codeplug_set_nxdn_ran(edit, ran);
             } else if (is_m17()) {
                 uint8_t can = codeplug_m17_can(edit);
@@ -373,7 +407,24 @@ static void change(int item, int direction, bool fast, uint8_t modifiers)
             }
             break;
         case ITEM_BANDWIDTH:
-            if (fm && !is_nxdn() && !is_m17() && !is_ysf() && !is_dstar()) {
+            if (is_nxdn()) {
+                if (on == codeplug_channel_nxdn96(edit)) {
+                    break; // do not disarm or enable TX when the rate did not change
+                }
+                const bool rx_only = (edit->flag4 & FLAG4_RX_ONLY) != 0;
+                if (is_vfo()) {
+                    codeplug_set_vfo_nxdn96(edit, on);
+                } else {
+                    codeplug_set_channel_nxdn96(edit, on);
+                }
+                if (on && !rx_only && codeplug_nxdn96_simplex(edit) && codeplug_frequency_can_transmit(edit->tx_freq)) {
+                    // This is a deliberate change in Details, not the receive-only rate preview.
+                    set_nxdn96_rx_only(false);
+                }
+                if (!on) {
+                    arm_vfo96_on_save = false;
+                }
+            } else if (fm && !is_m17() && !is_ysf() && !is_dstar()) {
                 set_bit(&edit->flag4, FLAG4_BANDWIDTH_25K, on);
             }
             break;
@@ -388,7 +439,11 @@ static void change(int item, int direction, bool fast, uint8_t modifiers)
             step_value(&edit->tot, direction, 0, TOT_MAX);
             break;
         case ITEM_RX_ONLY:
-            set_bit(&edit->flag4, FLAG4_RX_ONLY, on);
+            if (codeplug_channel_nxdn96(edit)) {
+                set_nxdn96_rx_only(on);
+            } else {
+                set_bit(&edit->flag4, FLAG4_RX_ONLY, on);
+            }
             break;
         case ITEM_P25_TRUNK: // a P25 control channel (codeplug_channel_p25_trunk())
             if (is_p25()) {
@@ -617,8 +672,8 @@ static void format_item(int item, char *label, size_t label_size, char *out, siz
             }
             break;
         case ITEM_BANDWIDTH:
-            if (is_nxdn()) { // NXDN48
-                snprintf(out, size, "6.25kHz");
+            if (is_nxdn()) {
+                snprintf(out, size, "%s", codeplug_channel_nxdn96(edit) ? "12.5kHz" : "6.25kHz");
                 break;
             }
             snprintf(out, size, "%s", ((!fm || is_m17() || is_ysf() || is_dstar())
@@ -639,7 +694,15 @@ static void format_item(int item, char *label, size_t label_size, char *out, siz
             }
             break;
         case ITEM_RX_ONLY:
-            snprintf(out, size, "%s", on_off(edit->flag4 & FLAG4_RX_ONLY));
+            if (codeplug_channel_nxdn96(edit) &&
+                (!codeplug_nxdn96_simplex(edit) || !codeplug_frequency_can_transmit(edit->tx_freq))) {
+                snprintf(out, size, "%s", "On (simplex only)");
+            } else if (is_vfo() && codeplug_channel_nxdn96(edit) && (edit->flag4 & FLAG4_RX_ONLY)) {
+                snprintf(out, size, "%s", "On (VFO locked)");
+            } else {
+                snprintf(out, size, "%s", on_off((edit->flag4 & FLAG4_RX_ONLY) ||
+                                                  (codeplug_channel_nxdn96(edit) && !codeplug_channel_nxdn96_tx(edit))));
+            }
             break;
         case ITEM_P25_TRUNK:
             snprintf(out, size, "%s", is_p25() ? on_off(codeplug_channel_p25_trunk(edit)) : na);
@@ -726,8 +789,14 @@ static bool entry_set(uint32_t value)
     } else if (!codeplug_frequency_is_valid(value)) {
         return false;
     } else if (entry_item == ITEM_RX) {
+        if (edit->rx_freq != value) {
+            disarm_nxdn96_on_retune();
+        }
         edit->rx_freq = value;
     } else {
+        if (edit->tx_freq != value) {
+            disarm_nxdn96_on_retune();
+        }
         edit->tx_freq = value;
     }
     return true;
@@ -762,6 +831,7 @@ static void enter(void *arg)
     *selected() = ITEM_NAME;
     digit_entry_stop(&entry);
     shift_index = 0;
+    arm_vfo96_on_save = false;
     edit = (ref < 0) ? vfo_screen_vfo(-1 - ref) : ((ref > 0) ? channel_screen_edit() : NULL);
     if (edit == NULL) {
         ref = 0;
@@ -791,7 +861,11 @@ static void save(void)
         return;
     }
     if (is_vfo()) {
+        const bool arm = arm_vfo96_on_save && codeplug_channel_nxdn96_tx(edit);
         vfo_screen_save(-1 - ref);
+        if (arm) {
+            (void)codeplug_set_vfo_nxdn96_tx(edit, true);
+        }
     } else {
         codeplug_write_channel(ref, edit);
     }

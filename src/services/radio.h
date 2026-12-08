@@ -69,6 +69,9 @@ typedef enum {
 radio_tx_check_t radio_tx_check(void); // can the channel given transmit (the transmit screen shows why not)
 // The PTT's level: transmitting while it is on, if the channel can (the radio checks it, and refuses otherwise)
 void radio_transmit(bool on);
+bool radio_transmit_nxdn96(const codeplug_channel_t *channel, uint32_t press); // this physical press on this memory or VFO
+typedef enum { RADIO_TX96_DONE, RADIO_TX96_QUEUED, RADIO_TX96_ON } radio_tx96_state_t;
+radio_tx96_state_t radio_transmit_nxdn96_state(uint32_t press); // presentation state, not a PA/cleanup acknowledgment
 void radio_transmit_plain(void); // FM without the start / end tones and MDC1200 (DTMF); radio_transmit(false) ends
 // FM transmitting: a tone (1750 Hz) or DTMF instead of the mic; 0, 0: the mic again
 void radio_tx_signal(uint16_t hz1, uint16_t hz2);

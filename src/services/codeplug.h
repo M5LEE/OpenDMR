@@ -43,7 +43,7 @@
 
 // The codeplug knows FM (0) and DMR (1). AM, USB and LSB (receive only) are stored as an analog channel (0, what the
 // CPS shows) with the mode in the byte the OpenGD77 format leaves unused (opendmr_mode: 0xA1 AM, 0xA2 USB, 0xA3 LSB,
-// anything else FM); P25 as a digital one (1: the CPS shows DMR) with opendmr_mode 0xA4, NXDN (NXDN48, receive only)
+// anything else FM); P25 as a digital one (1: the CPS shows DMR) with opendmr_mode 0xA4, NXDN48
 // the same with 0xA5, M17 with 0xA6, YSF (System Fusion, V/D mode 2) with 0xA7
 typedef enum {
     CODEPLUG_MODE_FM = 0,
@@ -122,7 +122,9 @@ typedef struct {
     uint16_t vfo_offset_freq;
     uint8_t vfo_flag5;
     uint8_t sql;
-    uint8_t not_in_codeplug_flag; // 0x01: a VFO
+    uint8_t not_in_codeplug_flag; // RAM only: VFO, VFO B, NXDN96 rate and TX permission
+    uint8_t not_in_codeplug_reserved;
+    uint16_t not_in_codeplug_channel; // memory number, 0 for a VFO or no memory
     int not_in_codeplug_distance_x10;
 } codeplug_channel_t;
 
@@ -139,10 +141,92 @@ static inline bool codeplug_channel_p25_trunk(const codeplug_channel_t *channel)
 {
     return (channel->mode == CODEPLUG_MODE_P25) && (channel->flag3 & CODEPLUG_FLAG3_P25_TRUNK);
 }
-// Never transmits: RX only, or a P25 control channel
+#define CODEPLUG_RAM_VFO       0x01
+#define CODEPLUG_RAM_NXDN96    0x04
+#define CODEPLUG_RAM_NXDN96_TX 0x08
+
+static inline bool codeplug_channel_nxdn96(const codeplug_channel_t *channel)
+{
+    return (channel->mode == CODEPLUG_MODE_NXDN) && (channel->not_in_codeplug_flag & CODEPLUG_RAM_NXDN96);
+}
+
+static inline int16_t codeplug_nxdn96_ref(const codeplug_channel_t *channel)
+{
+    if (channel->not_in_codeplug_flag & CODEPLUG_RAM_VFO) {
+        return (channel->not_in_codeplug_flag & 2u) ? -2 : -1;
+    }
+    return (int16_t)channel->not_in_codeplug_channel;
+}
+
+static inline void codeplug_set_vfo_nxdn96(codeplug_channel_t *channel, bool on)
+{
+    channel->not_in_codeplug_flag &= (uint8_t)~(CODEPLUG_RAM_NXDN96 | CODEPLUG_RAM_NXDN96_TX);
+    if (on && (channel->mode == CODEPLUG_MODE_NXDN) && (channel->not_in_codeplug_flag & CODEPLUG_RAM_VFO)) {
+        channel->not_in_codeplug_flag |= CODEPLUG_RAM_NXDN96;
+    }
+}
+
+static inline void codeplug_set_channel_nxdn96(codeplug_channel_t *channel, bool on)
+{
+    if (channel->mode != CODEPLUG_MODE_NXDN || (channel->not_in_codeplug_flag & CODEPLUG_RAM_VFO)) {
+        return;
+    }
+    if (on == codeplug_channel_nxdn96(channel)) {
+        return;
+    }
+    channel->flag4 |= CODEPLUG_FLAG4_RX_ONLY; // a rate change never arms the new waveform
+    channel->not_in_codeplug_flag &= (uint8_t)~(CODEPLUG_RAM_NXDN96 | CODEPLUG_RAM_NXDN96_TX);
+    if (on) {
+        channel->not_in_codeplug_flag |= CODEPLUG_RAM_NXDN96;
+    }
+}
+
+static inline bool codeplug_nxdn96_simplex(const codeplug_channel_t *channel)
+{
+    return codeplug_channel_nxdn96(channel) && channel->rx_freq != 0 && channel->rx_freq == channel->tx_freq;
+}
+
+static inline bool codeplug_channel_nxdn96_tx(const codeplug_channel_t *channel)
+{
+    return codeplug_nxdn96_simplex(channel) && (channel->not_in_codeplug_flag & CODEPLUG_RAM_NXDN96_TX) &&
+           !(channel->flag4 & CODEPLUG_FLAG4_RX_ONLY);
+}
+
+static inline bool codeplug_set_nxdn96_tx(codeplug_channel_t *channel, bool on)
+{
+    channel->not_in_codeplug_flag &= (uint8_t)~CODEPLUG_RAM_NXDN96_TX;
+    if (on) {
+        channel->not_in_codeplug_flag |= CODEPLUG_RAM_NXDN96_TX;
+        if (!codeplug_channel_nxdn96_tx(channel)) {
+            channel->not_in_codeplug_flag &= (uint8_t)~CODEPLUG_RAM_NXDN96_TX;
+            return false;
+        }
+    }
+    return true;
+}
+
+static inline bool codeplug_set_vfo_nxdn96_tx(codeplug_channel_t *channel, bool on)
+{
+    return (!on || (channel->not_in_codeplug_flag & CODEPLUG_RAM_VFO)) && codeplug_set_nxdn96_tx(channel, on);
+}
+
+// An actual mode change discards the temporary rate, but repeating the same mode does not.
+static inline void codeplug_set_mode(codeplug_channel_t *channel, uint8_t mode)
+{
+    if (channel->mode != mode) {
+        if (codeplug_channel_nxdn96(channel) && !(channel->not_in_codeplug_flag & CODEPLUG_RAM_VFO)) {
+            codeplug_set_channel_nxdn96(channel, false); // do not enable another waveform by changing Mode
+        }
+        channel->mode = mode;
+        codeplug_set_vfo_nxdn96(channel, false);
+    }
+}
+
+// Never transmits: RX only, a P25 control channel, or NXDN96 without separate simplex-VFO permission.
 static inline bool codeplug_channel_rx_only(const codeplug_channel_t *channel)
 {
-    return (channel->flag4 & CODEPLUG_FLAG4_RX_ONLY) || codeplug_channel_p25_trunk(channel);
+    return (channel->flag4 & CODEPLUG_FLAG4_RX_ONLY) || codeplug_channel_p25_trunk(channel) ||
+           (codeplug_channel_nxdn96(channel) && !codeplug_channel_nxdn96_tx(channel));
 }
 static inline uint16_t codeplug_p25_nac(const codeplug_channel_t *channel)
 {
@@ -382,6 +466,8 @@ bool codeplug_get_aprs_config(int index, codeplug_aprs_config_t *config); // ind
 
 // An existing channel (1 ..); the channels in use table is not changed
 bool codeplug_write_channel(int number, const codeplug_channel_t *channel);
+// Reject legacy CPS sector edits which would create, change or remove a wide TX opt-in.
+bool codeplug_cps_channel_sector_allowed(uint32_t address, const uint8_t *sector);
 
 // A new channel in the first free number, marked in use (not added to a zone); its number, 0: none free / error
 int codeplug_write_new_channel(const codeplug_channel_t *channel);

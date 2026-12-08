@@ -42,6 +42,8 @@
 #include "systime.h"
 #include "radio.h"
 #include "radio_hooks.h"
+#include "afrx.h"
+#include "input.h"
 #include "imbe.h"
 #include "p25_frame.h"
 #include "p25_phy.h"
@@ -489,6 +491,7 @@ static void RAM_CODE txlog(uint8_t event, uint32_t arg)
 static uint8_t fifo[TX_FIFO];
 static volatile uint32_t fifo_in, fifo_out; // dibit counts, wrapping
 static uint32_t saved_tx_work_mode, saved_tx_layer2, saved_tx_txrx;
+static bool tx96_guarded;
 
 uint32_t p25_phy_tx_level(void)
 {
@@ -585,7 +588,7 @@ int p25_phy_tx_begin(bool low_power)
     return p25_phy_tx_begin_at(low_power, 0);
 }
 
-int p25_phy_tx_begin_at(bool low_power, uint32_t at)
+static int tx_begin(bool low_power, uint32_t at, uint32_t press, uint32_t frequency)
 {
     if (active || tx_active) {
         return -1;
@@ -593,12 +596,22 @@ int p25_phy_tx_begin_at(bool low_power, uint32_t at)
     p25_phy_txlog_n = 0;
     txlog(0, 0);
     tx_active = true; // the DMR engine stands aside (dmr.c)
-    radio_phy_tx(true, low_power);
-    vTaskDelay(pdMS_TO_TICKS(TX_RF_SETUP_MS));
+    tx96_guarded = press != 0;
+    if (tx96_guarded) {
+        if (!radio_phy_tx96_begin(press, frequency)) {
+            tx_active = tx96_guarded = false;
+            return -1;
+        }
+    } else {
+        radio_phy_tx(true, low_power);
+        vTaskDelay(pdMS_TO_TICKS(TX_RF_SETUP_MS));
+    }
     saved_tx_work_mode = *WORK_MODE;
     saved_tx_layer2 = *LAYER2_CONTROL;
     saved_tx_txrx = *LAYER2_TXRX_CTRL;
-    *LAYER2_TXRX_CTRL = 0;
+    if (!tx96_guarded) {
+        *LAYER2_TXRX_CTRL = 0;
+    }
     uint8_t b[P25_PHY_BLOCK_BYTES];
     next_block(b); // the first block in both halves: half 0 goes first, half 1 is written at the first interrupt
     if (at) { // asleep until ~1.2 ms before, the rest busy (interrupts on: an interrupt just then delays it some us)
@@ -609,6 +622,15 @@ int p25_phy_tx_begin_at(bool low_power, uint32_t at)
         }
     }
     taskENTER_CRITICAL();
+    if (tx96_guarded) {
+        if (!radio_phy_tx96_active() || !afrx_ptt_held() || !input_nxdn96_ptt_valid(press)) {
+            taskEXIT_CRITICAL();
+            radio_phy_tx96_end();
+            tx_active = tx96_guarded = false;
+            return -1;
+        }
+        *LAYER2_TXRX_CTRL = 0;
+    }
     phy_soft_reset(); // the modem's send timing from the start (above)
     p25_phy_tx_reset_us = systime_get_us();
     p25_phy_tx_blocks = 0;
@@ -618,11 +640,26 @@ int p25_phy_tx_begin_at(bool low_power, uint32_t at)
     *LAYER2_CONTROL = LAYER2_PHY_SEND;
     write_half(0, b);
     write_half(1, b);
+    if (tx96_guarded && (!input_nxdn96_ptt_valid(press) || radio_phy_tx96_press_released())) {
+        taskEXIT_CRITICAL();
+        p25_phy_tx_end();
+        return -1;
+    }
     *LAYER2_TXRX_CTRL = TXRX_PHY_SEND;
     taskEXIT_CRITICAL();
     p25_phy_tx_state = 2;
     txlog(0, 1);
     return 0;
+}
+
+int p25_phy_tx_begin_at(bool low_power, uint32_t at)
+{
+    return tx_begin(low_power, at, 0, 0);
+}
+
+int p25_phy_tx_begin96(uint32_t press, uint32_t frequency)
+{
+    return press ? tx_begin(true, 0, press, frequency) : -1;
 }
 
 void p25_phy_tx_end(void)
@@ -631,6 +668,9 @@ void p25_phy_tx_end(void)
         return;
     }
     txlog(0, 2);
+    if (tx96_guarded) {
+        radio_phy_tx96_end();
+    }
     *LAYER2_TXRX_CTRL = 0;
     // The physical layer reset again: else the modulator keeps its last output after the send, and the next signal
     // received (one call, whatever its length) came with every level a step up, +1 taken as +3 (~10 % of the symbols
@@ -639,10 +679,13 @@ void p25_phy_tx_end(void)
     *LAYER2_CONTROL = saved_tx_layer2;
     *WORK_MODE = saved_tx_work_mode;
     *LAYER2_TXRX_CTRL = saved_tx_txrx;
-    radio_phy_tx(false, false);
+    if (!tx96_guarded) {
+        radio_phy_tx(false, false);
+    }
     vTaskDelay(pdMS_TO_TICKS(TX_RF_SETUP_MS));
     tx_active = false;
     tx_timed = false;
+    tx96_guarded = false;
     p25_phy_tx_state = (p25_phy_tx_underrun >= TX_UNDERRUN_STOP) ? 4 : 3;
 }
 

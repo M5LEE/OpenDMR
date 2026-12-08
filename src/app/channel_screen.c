@@ -125,6 +125,7 @@ static uint8_t recent_found;
 #define TEMP_MODE  0x04
 #define TEMP_WIDE  0x08
 #define TEMP_DGID  0x10
+#define TEMP_NX96  0x20
 static struct {
     int number; // the channel they belong to; 0: none
     uint8_t what; // TEMP_x
@@ -133,6 +134,7 @@ static struct {
     uint8_t mode;
     bool wide;
     uint8_t dgid;
+    bool nx96;
 } temp;
 
 /* The scan (scan.c; uiChannelMode.c scanSearchForNextChannel()): the zone's channels in turn, skipping the ones
@@ -281,13 +283,17 @@ static void compute_radio_channel(void)
         return;
     }
     memcpy(&radio_ch, &channel, sizeof(radio_ch));
+    const bool direct = quick_menu_talkaround();
     if (reversed) {
         radio_ch.rx_freq = channel.tx_freq;
         radio_ch.tx_freq = channel.rx_freq;
         radio_ch.libre_dmr_flag1 |= FLAG1_FORCE_DMO;
-    } else if (quick_menu_talkaround()) {
+    } else if (direct) {
         radio_ch.tx_freq = channel.rx_freq; // talkaround (quick menu): direct on the repeater's output
         radio_ch.libre_dmr_flag1 |= FLAG1_FORCE_DMO;
+    }
+    if (codeplug_channel_nxdn96(&radio_ch) && (reversed || direct || scan.active)) {
+        (void)codeplug_set_nxdn96_tx(&radio_ch, false);
     }
     tx_target_apply(&radio_ch, &target);
 }
@@ -321,6 +327,7 @@ static void keep(uint8_t what)
     temp.mode = channel.mode;
     temp.wide = ((channel.flag4 & FLAG4_BANDWIDTH_25K) != 0);
     temp.dgid = codeplug_ysf_dgid(&channel);
+    temp.nx96 = codeplug_channel_nxdn96(&channel);
 }
 
 // The channel at the position read again (it may have been edited), with the changes made here for it (temp); another
@@ -351,13 +358,20 @@ static void load(void)
         channel.libre_dmr_power = temp.power;
     }
     if (temp.what & TEMP_MODE) {
-        channel.mode = temp.mode;
+        codeplug_set_mode(&channel, temp.mode);
     }
     if (temp.what & TEMP_WIDE) {
         channel.flag4 = (uint8_t)(temp.wide ? (channel.flag4 | FLAG4_BANDWIDTH_25K) : (channel.flag4 & ~FLAG4_BANDWIDTH_25K));
     }
     if (temp.what & TEMP_DGID) {
         codeplug_set_ysf_dgid(&channel, temp.dgid);
+    }
+    if (temp.what & TEMP_NX96) {
+        if (channel.mode == CODEPLUG_MODE_NXDN) {
+            codeplug_set_channel_nxdn96(&channel, temp.nx96);
+        }
+        channel.flag4 |= CODEPLUG_FLAG4_RX_ONLY; // preview remains receive-only even when returning to the saved rate
+        (void)codeplug_set_nxdn96_tx(&channel, false);
     }
 }
 
@@ -689,6 +703,10 @@ static bool do_action(keymap_action_t action)
                 tx_target_toggle_timeslot(&channel);
                 compute_radio_channel();
                 ui_key_beep((radio_ch.flag2 & FLAG2_TIMESLOT_2) ? SOUND_KEY_FIRST_ITEM : SOUND_KEY); // back to TS1
+            } else if (channel.mode == CODEPLUG_MODE_NXDN) {
+                codeplug_set_channel_nxdn96(&channel, !codeplug_channel_nxdn96(&channel));
+                keep(TEMP_NX96);
+                ui_key_beep(SOUND_KEY);
             } else if (channel.mode == CODEPLUG_MODE_FM) { // AM and SSB have their own filters
                 channel.flag4 ^= FLAG4_BANDWIDTH_25K;
                 keep(TEMP_WIDE);
@@ -700,11 +718,16 @@ static bool do_action(keymap_action_t action)
                 tx_target_clear_timeslot();
             }
             break;
-        case KEYMAP_MODE: // FM, AM, USB, LSB, DMR
-            channel.mode = codeplug_mode_step(channel.mode, 1);
+        case KEYMAP_MODE: { // FM, AM, USB, LSB, DMR ...
+            const bool was_nx96 = codeplug_channel_nxdn96(&channel);
+            codeplug_set_mode(&channel, codeplug_mode_step(channel.mode, 1));
+            if (was_nx96 || (temp.what & TEMP_NX96)) {
+                keep(TEMP_NX96); // never restore wide TX from a temporary mode/rate change
+            }
             keep(TEMP_MODE);
             ui_key_beep((channel.mode == CODEPLUG_MODE_FM) ? SOUND_KEY_FIRST_ITEM : SOUND_KEY);
             break;
+        }
         case KEYMAP_TG_OR_SQUELCH_UP:
         case KEYMAP_TG_OR_SQUELCH_DOWN: {
             int step = (action == KEYMAP_TG_OR_SQUELCH_UP) ? 1 : -1;
@@ -819,6 +842,8 @@ bool channel_screen_lock_out(int number)
 static bool handle_key(const ui_event_t *ev)
 {
     keymap_action_t action;
+    // scan_key() clears scanning before forwarding PTT. Wide memories require a new press after that stop.
+    const bool stop_only = scan.active && codeplug_channel_nxdn96(&channel);
 
     switch (scan_key(&scan, ev)) {
         case SCAN_KEY_SKIP:
@@ -865,7 +890,17 @@ static bool handle_key(const ui_event_t *ev)
                 char name[48];
 
                 format_names(zone_text, sizeof(zone_text), name, sizeof(name));
-                tx_screen_open(zone_text, name, &radio_ch);
+                if (codeplug_channel_nxdn96(&channel)) {
+                    if (stop_only) {
+                        return true;
+                    }
+                    compute_radio_channel();
+                    if (ev->what == 0 && ev->ptt_press) {
+                        tx_screen_open_nxdn96(zone_text, name, &radio_ch, ev->ptt_press);
+                    }
+                } else {
+                    tx_screen_open(zone_text, name, &radio_ch);
+                }
                 return false;
             }
             if (((ev->key == UI_KEY_UP) || (ev->key == UI_KEY_DOWN)) && !(ev->modifiers & SIDE_KEYS) &&
@@ -987,10 +1022,11 @@ static bool handle(const ui_event_t *ev)
 static const char *power_text(void)
 {
     int power = (channel.libre_dmr_power != 0) ? (channel.libre_dmr_power - 1) : settings.tx_power_level;
+    const codeplug_channel_t *shown = codeplug_channel_nxdn96(&channel) ? &radio_ch : &channel;
 
-    return (codeplug_mode_can_transmit(channel.mode) && codeplug_frequency_can_transmit(channel.tx_freq) &&
-            !codeplug_channel_rx_only(&channel))
-               ? bars_power_label((power < 10) ? power : 9)
+    return (codeplug_mode_can_transmit(shown->mode) && codeplug_frequency_can_transmit(shown->tx_freq) &&
+            !codeplug_channel_rx_only(shown))
+               ? bars_power_label(codeplug_channel_nxdn96_tx(shown) ? 0 : ((power < 10) ? power : 9))
                : text(TEXT_RX_ONLY); // AM, USB, LSB; the aviation band; Rx Only set; a P25 control channel
 }
 
@@ -1129,7 +1165,7 @@ static void draw(void)
         bottom.mode = "P25";
         bottom.item2 = "12.5K";
     } else if (channel.mode == CODEPLUG_MODE_NXDN) {
-        // NXDN48: as P25, the group or unit transmitted to (tx_target_apply()), the RAN on its line
+        // NXDN: as P25, the group or unit transmitted to (tx_target_apply()), the RAN on its line
         bool pc = ((target.id >> 24) == TX_TARGET_PC_FLAG);
 
         snprintf(cc_text, sizeof(cc_text), "RAN %u", (unsigned)codeplug_nxdn_ran(&channel));
@@ -1142,8 +1178,8 @@ static void draw(void)
                 panel.line_detail = detail;
             }
         }
-        bottom.mode = "NXDN";
-        bottom.item2 = "6.25K";
+        bottom.mode = codeplug_channel_nxdn96(&channel) ? "NXDN96" : "NXDN";
+        bottom.item2 = codeplug_channel_nxdn96(&channel) ? "12.5K" : "6.25K";
     } else if (channel.mode == CODEPLUG_MODE_M17) {
         // M17: to ALL (m17_radio.h), the CAN on its line
         snprintf(cc_text, sizeof(cc_text), "CAN %u", (unsigned)codeplug_m17_can(&channel));

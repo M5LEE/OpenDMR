@@ -53,6 +53,7 @@
 #include "dmr.h"
 #include "p25_radio.h"
 #include "nxdn_radio.h"
+#include "nxdn_id.h"
 #include "aprs_radio.h"
 #include "aprs.h"
 #include "m17_radio.h"
@@ -506,8 +507,12 @@ void tune_channel(const codeplug_channel_t *next, bool valid)
         }
         // NXDN: the DMR engine stands aside too; the modem records the discriminator (FM) for the NXDN receiver
         if (rs.channel.mode == CODEPLUG_MODE_NXDN) {
-            nxdn_radio_start();
-            rs.nxdn_running = true;
+            bool rate9600 = codeplug_channel_nxdn96(&rs.channel);
+            uint8_t ran = codeplug_nxdn_ran(&rs.channel);
+            uint16_t id = rate9600 ? nxdn_id_get() : 0;
+            rs.nxdn_running = codeplug_channel_nxdn96_tx(&rs.channel)
+                                  ? nxdn_radio_start96_tx(ran, id, rs.channel.tx_freq)
+                                  : nxdn_radio_start(rate9600, ran, id);
         }
         // M17: the discriminator recorded and demodulated in software, as NXDN (m17_radio.c)
         if (rs.channel.mode == CODEPLUG_MODE_M17) {

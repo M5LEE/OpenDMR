@@ -93,6 +93,7 @@ const factory_cal_t *factory_cal_get(void);
 uint8_t factory_cal_analog_rx_volume(void);        // FD6818 0x48 low bits in FM (1 - 15, default 13)
 uint8_t factory_cal_rx_dac_gain(void);             // GCR_DACL, from the digital receive level
 uint16_t factory_cal_mod_bias(uint32_t frequency); // low half of RF_MOD_BIAS_CTRL
+bool factory_cal_nxdn96_tx_supported(uint32_t frequency, uint8_t max_bias); // strict bench TX only
 // PA DAC values (0 - 4095) for 1 W, 4 W, 10 W at a frequency, interpolated between the calibration points
 void factory_cal_pa_drive(uint32_t frequency, uint16_t drive[FACTORY_CAL_LEVELS]);
 // The FM transmit deviation at a TX frequency: the byte the stock firmware adds to the FD6818's 0x40 (trx_fm_tx_cal());

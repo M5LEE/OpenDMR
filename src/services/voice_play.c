@@ -210,8 +210,9 @@ static void feed_task(void *arg)
         if (!enabled) {
             voice_out = false;
         }
-        // the sources wanting the speaker: the voice (a call on, its queue to play out), a beep
-        bool want_voice = enabled && (wanted || call_on || (voice_out && (pcm_in != pcm_out)));
+        // The queue may need to start draining after a short call ended, even below the usual prefill.
+        bool tail = cfg.finish_short && !call_on && (pcm_in != pcm_out);
+        bool want_voice = enabled && (wanted || call_on || tail || (voice_out && (pcm_in != pcm_out)));
         bool want_beep = beep_on || (beep_in != beep_out);
         switch (state) {
         case OFF:
@@ -242,7 +243,7 @@ static void feed_task(void *arg)
             }
             if (!want_voice) { // played out (a beep goes on): the next call's voice waits for enough again
                 voice_out = false;
-            } else if (wanted && !voice_out) { // the voice begins (the amplifier on already)
+            } else if ((wanted || tail) && !voice_out) { // the voice begins (the amplifier on already)
                 voice_out = true;
                 first_block = true;
             }
@@ -329,6 +330,15 @@ void voice_play_end(void)
     wanted = false;
     call_on = false;
     have_first = false;
+}
+
+void voice_play_cut(void)
+{
+    if (enabled && (pcm_in != pcm_out)) {
+        voice_play_stop(); // wait for the feeder to leave the old frames before changing the indexes
+        pcm_pos = 0;
+        enabled = true;
+    }
 }
 
 /* ---- the beeps (sound.c) ---- */

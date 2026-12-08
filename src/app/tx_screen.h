@@ -36,6 +36,7 @@
 // label: the zone line; title: the channel or VFO name; the channel is the screen's (ui_screen_t.channel), tuned
 // first (ui_tune()).
 void tx_screen_open(const char *label, const char *title, const codeplug_channel_t *channel);
+void tx_screen_open_nxdn96(const char *label, const char *title, const codeplug_channel_t *channel, uint32_t press);
 
 // Sends a DTMF sequence on the radio's channel (uiUtilities.c dtmfSequencePrepare() / dtmfProcess()): transmits,
 // keys the digits with the codeplug's DTMF timing, ends by itself (RED stops it). code: 0 - 15 ("0123456789ABCD*#"),

@@ -43,6 +43,8 @@
 #include "factory_cal.h"
 #include "dmr.h"
 #include "hr_c7000.h"
+#include "afrx.h"
+#include "input.h"
 #include "radio_internal.h"
 
 /* DMR transmit: the engine switches the transmitter from its interrupts (trxActivateDMRTx(), trxFastDMRTx(),
@@ -58,6 +60,7 @@
 #define RF_OFF           0x04
 #define RF_RX            0x08 // the end of the transmission
 #define RF_GATE          0x10 // the physical layer transmit's bursts (DMR in software): switched by its timing
+#define RF_NXDN96        0x20 // a guarded bench call, not a generic RF_SETUP
 
 static StaticTask_t rf_task_tcb;
 static StackType_t rf_task_stack[256];
@@ -118,15 +121,20 @@ static void rf_on_wait(uint32_t wait)
 }
 
 // the PA switch, the ramp up
-static void rf_pa_up(void)
+static void rf_ramp_up(void)
 {
-    gpio_output((rs.channel.tx_freq >= UHF_FROM) ? PIN_PA_UHF : PIN_PA_VHF, true);
     for (int i = 0; i < (int)sizeof(pa_ramp); i++) {
         rf_ramp_step(pa_ramp[i]);
     }
     modem_pa_drive(dmr_drive);
     rf_on_air = true;
     hrc7000TraceRf(5);
+}
+
+static void rf_pa_up(void)
+{
+    gpio_output((rs.channel.tx_freq >= UHF_FROM) ? PIN_PA_UHF : PIN_PA_VHF, true);
+    rf_ramp_up();
 }
 
 static void rf_off_now(void);
@@ -266,6 +274,210 @@ void radio_phy_tx_gate_at(uint32_t pa_at)
     radio_phy_tx_gate(true);
 }
 
+static void rf_prepare(void)
+{
+    trx_set_frequency(rs.channel.tx_freq, false);
+    trx_transmit_prepare();
+    dmr_modem_calibration();
+    gpio_output(PIN_MIC_MUT, false);
+}
+
+static void rf_rx_calibration(void)
+{
+    const factory_cal_t *cal = factory_cal_get();
+    modem_set_frequency_calibration(cal->valid, cal->osc_tune, cal->rx_adjust, factory_cal_mod_bias(rs.channel.tx_freq));
+}
+
+/* ---- NXDN96 bench PA lease (RF task, independent of the modem and vocoder) ---- */
+
+#define RF96_SETUP_MS    30u
+#define RF96_REPLY_MS    80u
+// Count from the PA request, not the modem start. Ramp down at 14.95 s. The 1 ms ISR drops both PA
+// switches before 15 s if RF-task cleanup is delayed (with timer interrupts running).
+#define RF96_LEASE_MS    14950u
+#define RF96_BACKSTOP_MS 14985u
+#define RF96_RELEASE_MS  240u // bounded tail even if the encoder task stopped
+#define RF96_CLEANUP_MS  500u
+#define RF96_TASK_STALE_MS 50u // preserve fast PA shutdown if the RF task stalls independently of the keys
+
+static volatile enum { RF96_IDLE, RF96_REQUESTED, RF96_SETTLING, RF96_KEYED, RF96_STOP } rf96_state;
+static volatile bool rf96_guard;
+static volatile uint32_t rf96_requested;
+static volatile uint32_t rf96_press;
+static uint32_t rf96_frequency, rf96_tuned;
+static volatile uint32_t rf96_release_at;
+static volatile uint32_t rf96_last_step;
+static volatile bool rf96_released;
+static bool rf96_prepared; // RF task only; RX restored before acknowledging IDLE
+
+static bool rf96_start_valid(uint32_t now)
+{
+    return p25_phy_tx_active() && afrx_ptt_held() && input_nxdn96_ptt_valid(rf96_press) &&
+           codeplug_channel_nxdn96_tx(&rs.channel) && (rf96_frequency == rs.channel.tx_freq) &&
+           (now - rf96_requested < RF96_REPLY_MS);
+}
+
+void RAM_CODE radio_phy_tx96_watchdog(uint32_t now)
+{
+    if (rf96_guard) {
+        if (!rf96_released && (!input_nxdn96_ptt_valid(rf96_press) || now - rf96_last_step >= RF96_TASK_STALE_MS)) {
+            rf96_release_at = now;
+            rf96_released = true;
+        }
+        if ((rf96_state == RF96_STOP) || (now - rf96_requested >= RF96_BACKSTOP_MS) ||
+            (rf96_released && (now - rf96_release_at >= RF96_RELEASE_MS))) {
+            gpio_reset(PIN_PA_UHF);
+            gpio_reset(PIN_PA_VHF);
+        }
+    }
+}
+
+// Call with IRQs masked: a release from a newer timer tick must not be compared to an older 'now'.
+static bool rf96_is_keyed(void)
+{
+    uint32_t now = systime_get_ms();
+    return (rf96_state == RF96_KEYED) && (now - rf96_requested < RF96_LEASE_MS) &&
+           (!rf96_released || (now - rf96_release_at < RF96_RELEASE_MS - 5u));
+}
+
+static void rf96_step(void)
+{
+    uint32_t now = systime_get_ms();
+    switch (rf96_state) {
+        case RF96_IDLE:
+            return;
+        case RF96_REQUESTED:
+            if (!rf96_start_valid(now) || rf_on_air || !(dmr_drive = level_drive(rf96_frequency, 0))) {
+                break;
+            }
+            rf_prepare();
+            lna(false, 0);
+            trx_dmr_burst_tx(rf96_frequency);
+            rf96_tuned = systime_get_ms();
+            rf96_prepared = true;
+            rf96_state = RF96_SETTLING;
+            return;
+        case RF96_SETTLING:
+            if (!rf96_start_valid(now)) {
+                break;
+            }
+            if (now - rf96_tuned >= RF96_SETUP_MS) {
+                // PTT is on its own GPIO, not the LCD/keypad matrix. Recheck the same press and
+                // UART evidence with interrupts masked immediately before enabling the PA.
+                uint32_t psr = irq_save();
+                now = systime_get_ms();
+                if (!rf96_start_valid(now)) {
+                    irq_restore(psr);
+                    break;
+                }
+                rf96_last_step = now;
+                rf96_guard = true;
+                gpio_output((rf96_frequency >= UHF_FROM) ? PIN_PA_UHF : PIN_PA_VHF, true);
+                irq_restore(psr);
+                rf_ramp_up();
+                rf96_state = RF96_KEYED;
+            }
+            return;
+        case RF96_KEYED: {
+            uint32_t psr = irq_save();
+            rf96_last_step = systime_get_ms();
+            if (!rf96_released && !input_nxdn96_ptt_valid(rf96_press)) {
+                rf96_release_at = rf96_last_step;
+                rf96_released = true;
+            }
+            bool keyed = rf96_is_keyed();
+            irq_restore(psr);
+            if (keyed) {
+                return;
+            }
+            break;
+        }
+        case RF96_STOP:
+            break;
+    }
+    if (rf96_prepared) {
+        if (rf_on_air) {
+            rf_off_now();
+        } else {
+            trx_dmr_burst_rx(rs.channel.rx_freq);
+            lna(true, rs.channel.rx_freq);
+        }
+        rf_rx_calibration();
+        rf96_prepared = false;
+    }
+    rf96_guard = false;
+    rf96_state = RF96_IDLE;
+}
+
+bool radio_phy_tx96_active(void)
+{
+    uint32_t psr = irq_save();
+    bool active = rf96_is_keyed();
+    irq_restore(psr);
+    return active;
+}
+
+bool radio_phy_tx96_press_released(void)
+{
+    return rf96_released;
+}
+
+bool radio_phy_tx96_held(uint32_t press)
+{
+    uint32_t psr = irq_save();
+    bool held = press && (press == rf96_press) && !rf96_released && rf96_is_keyed();
+    irq_restore(psr);
+    return held;
+}
+
+void radio_phy_tx96_end(void)
+{
+    taskENTER_CRITICAL();
+    if (rf96_state != RF96_IDLE) {
+        rf96_state = RF96_STOP;
+    }
+    taskEXIT_CRITICAL();
+    // Keep modem ownership until RF-off and RX restore are acknowledged. Never resume RX over unknown RF state.
+    TickType_t start = xTaskGetTickCount();
+    while (rf96_state != RF96_IDLE) {
+        if (xTaskGetTickCount() - start >= pdMS_TO_TICKS(RF96_CLEANUP_MS)) {
+            gpio_reset(PIN_PA_UHF);
+            gpio_reset(PIN_PA_VHF);
+            watchdog_reset();
+        }
+        vTaskDelay(1);
+    }
+    leds_red(false);
+}
+
+bool radio_phy_tx96_begin(uint32_t press, uint32_t frequency)
+{
+    taskENTER_CRITICAL();
+    if ((rf96_state != RF96_IDLE) || !input_nxdn96_ptt_valid(press)) {
+        taskEXIT_CRITICAL();
+        return false;
+    }
+    rf96_press = press;
+    rf96_frequency = frequency;
+    rf96_requested = systime_get_ms();
+    rf96_released = false;
+    rf96_state = RF96_REQUESTED;
+    taskEXIT_CRITICAL();
+    rf_ask(RF_NXDN96);
+    TickType_t start = xTaskGetTickCount();
+    while (((rf96_state == RF96_REQUESTED) || (rf96_state == RF96_SETTLING)) &&
+           afrx_ptt_held() && input_nxdn96_ptt_valid(press) &&
+           (xTaskGetTickCount() - start < pdMS_TO_TICKS(RF96_REPLY_MS))) {
+        vTaskDelay(1);
+    }
+    if (!radio_phy_tx96_active() || !afrx_ptt_held() || !input_nxdn96_ptt_valid(press) || rf96_released) {
+        radio_phy_tx96_end();
+        return false;
+    }
+    leds_red(true);
+    return true;
+}
+
 static void rf_task_main(void *arg)
 {
     (void)arg;
@@ -273,23 +485,29 @@ static void rf_task_main(void *arg)
     for (;;) {
         uint32_t asked = 0;
 
-        xTaskNotifyWait(0, UINT32_MAX, &asked, portMAX_DELAY);
+        xTaskNotifyWait(0, UINT32_MAX, &asked, (rf96_state == RF96_IDLE) ? portMAX_DELAY : 1);
+        if (rf96_state != RF96_IDLE) {
+            if (asked & (RF_OFF | RF_RX)) {
+                rf96_state = RF96_STOP;
+            }
+            rf96_step();
+            if (rf96_state != RF96_IDLE) {
+                continue; // guarded TX owns the RF path
+            }
+            asked &= RF_OFF | RF_RX; // do not carry a queued key-on out of guarded cleanup
+        }
+        // RF_NXDN96 is just a wakeup. A stale wake in IDLE must not swallow ordinary RF-off or RX.
         if (asked & RF_OFF) {
             rf_off();
         }
         if (asked & RF_RX) {
             // radioSetRx(), radioSetFrequency(rx), trxUpdateC7000Calibration()
-            const factory_cal_t *cal = factory_cal_get();
-
             rf_off();
-            modem_set_frequency_calibration(cal->valid, cal->osc_tune, cal->rx_adjust, factory_cal_mod_bias(rs.channel.tx_freq));
+            rf_rx_calibration();
         }
         if (asked & RF_SETUP) {
             // radioSetTx(): the band of the Tx frequency, the modem's DMR calibration, the mic to the modem (vocoder)
-            trx_set_frequency(rs.channel.tx_freq, false);
-            trx_transmit_prepare();
-            dmr_modem_calibration();
-            gpio_output(PIN_MIC_MUT, false);
+            rf_prepare();
         }
         if ((asked & RF_SETUP) && pa_later) {
             pa_later = false;

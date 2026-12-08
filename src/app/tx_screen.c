@@ -48,6 +48,7 @@
 #include "tx_target.h"
 #include "tx_screen.h"
 #include "aprs.h"
+#include "input.h"
 
 // The card style (widgets.h), as the caller's card (qso_panel.c) but for the transmission: the label on the header
 // line, a card with the transmit colour's edge (the title large, the frequency under it), a chip under it (the TG or
@@ -80,11 +81,13 @@
 #define BEEP_DMR_TX_START 0x01 // settings.beep_options
 #define BEEP_POLL_MS      10
 #define LATCH_END_MS      3000 // latched: the timeout / no repeater page closes by itself after this
+#define NX96_WATCH_MS     50 // check the guarded press even if an event wasn't queued
 
 typedef enum {
     TX_REFUSED,
     TX_STARTING, // drawn, not transmitting yet
     TX_BEEPING,  // DMR: the start beep plays, then it transmits (uiTxScreen.c, as the stock firmware)
+    TX_NX96_WAIT, // the request is queued, but the PA edge has not been observed
     TX_ON,
     TX_TIMEOUT,
     TX_NO_REPEATER,
@@ -98,6 +101,7 @@ static struct {
     tx_state_t state;
     radio_tx_check_t refused;
     uint32_t start_ms;
+    uint32_t ptt_press; // NXDN96: the exact physical press that opened this screen
     bool latched; // PTT latch: the PTT was released while transmitting; a press (or RED) ends it
 } tx;
 
@@ -116,19 +120,38 @@ static struct {
 #define DTMF_STAR 14
 #define DTMF_HASH 15
 
-void tx_screen_open(const char *label, const char *title, const codeplug_channel_t *channel)
+static void open_tx(const char *label, const char *title, const codeplug_channel_t *channel, uint32_t press)
 {
     ui_tune(); // the channel of the screen the PTT was pressed on, now: enter() checks it, then it transmits on it
     snprintf(tx.label, sizeof(tx.label), "%s", label ? label : "");
     snprintf(tx.title, sizeof(tx.title), "%s", title ? title : "");
     memcpy(&tx.channel, channel, sizeof(tx.channel));
     tx_target_get(&tx.channel, &tx.target); // from the screen the PTT was pressed on
+    tx.ptt_press = press;
     ui_push(&tx_screen, (void *)&tx);
+}
+
+void tx_screen_open(const char *label, const char *title, const codeplug_channel_t *channel)
+{
+    open_tx(label, title, channel, 0);
+}
+
+void tx_screen_open_nxdn96(const char *label, const char *title, const codeplug_channel_t *channel, uint32_t press)
+{
+    if (input_nxdn96_ptt_valid(press)) {
+        open_tx(label, title, channel, press);
+    }
 }
 
 static uint32_t elapsed_s(void)
 {
     return (systime_get_ms() - tx.start_ms) / 1000;
+}
+
+static uint32_t timeout_s(void)
+{
+    uint32_t tot = tx.channel.tot * TOT_UNIT_S;
+    return codeplug_channel_nxdn96(&tx.channel) && (!tot || tot > 15u) ? 15u : tot;
 }
 
 // The DTMF pair of a code 0 - 15 ("0123456789ABCD*#")
@@ -148,7 +171,7 @@ bool tx_screen_send_dtmf(const uint8_t *code)
     char shown[CODEPLUG_DTMF_CODE_LENGTH + 1];
     uint8_t length = 0;
 
-    if (!radio_get_channel(&channel) || (channel.mode == CODEPLUG_MODE_DMR)) {
+    if (!radio_get_channel(&channel) || (channel.mode == CODEPLUG_MODE_DMR) || codeplug_channel_nxdn96(&channel)) {
         return false;
     }
     while ((length < CODEPLUG_DTMF_CODE_LENGTH) && (code[length] != 0xFF)) {
@@ -206,7 +229,7 @@ static uint32_t sequence_step(void)
 
 static void stop(void)
 {
-    if ((tx.state == TX_STARTING) || (tx.state == TX_BEEPING) || (tx.state == TX_ON)) {
+    if ((tx.state == TX_STARTING) || (tx.state == TX_BEEPING) || (tx.state == TX_NX96_WAIT) || (tx.state == TX_ON)) {
         radio_transmit(false);
     }
 }
@@ -243,6 +266,15 @@ static void start(void)
     }
     if (sequence.length) {
         radio_transmit_plain(); // the DTMF alone, as the main firmware
+    } else if (codeplug_channel_nxdn96(&tx.channel)) {
+        if (!radio_transmit_nxdn96(&tx.channel, tx.ptt_press)) {
+            tx.state = TX_REFUSED;
+            tx.refused = RADIO_TX_RX_ONLY;
+            return;
+        }
+        tx.state = TX_NX96_WAIT;
+        ui_timer_start(NX96_WATCH_MS);
+        return;
     } else {
         radio_transmit(true);
     }
@@ -277,7 +309,7 @@ static bool signal_keys(const ui_event_t *ev)
     uint16_t high;
 
     if ((ev->type == UI_EVENT_KEY_PRESS) && (signal_key == UI_KEY_COUNT) && (tx.state == TX_ON) &&
-        (tx.channel.mode != CODEPLUG_MODE_DMR)) {
+        (tx.channel.mode != CODEPLUG_MODE_DMR) && !codeplug_channel_nxdn96(&tx.channel)) {
         if (ev->key == UI_KEY_SK2) {
             radio_tx_signal(TONE_BURST_HZ, 0);
             sound_play(SOUND_1750);
@@ -329,7 +361,8 @@ static bool handle_sequence(const ui_event_t *ev)
 // nor a DTMF sequence
 static bool latch_allowed(const ui_event_t *ev)
 {
-    return (settings.bitfield_options & SETTINGS_BIT_PTT_LATCH) && (tx.channel.tot != 0) &&
+    return !codeplug_channel_nxdn96(&tx.channel) && (settings.bitfield_options & SETTINGS_BIT_PTT_LATCH) &&
+           (tx.channel.tot != 0) &&
            (ev->what != UI_KEY_FROM_VOX) &&
            ((tx.state == TX_STARTING) || (tx.state == TX_BEEPING) || (tx.state == TX_ON));
 }
@@ -346,9 +379,31 @@ static void end_signal(void)
 static bool handle(const ui_event_t *ev)
 {
     bool ptt_up = (ev->type == UI_EVENT_KEY_RELEASE) && (ev->key == UI_KEY_PTT);
-    bool end = ptt_up;
-    uint32_t tot = tx.channel.tot * TOT_UNIT_S;
+    bool wide = codeplug_channel_nxdn96(&tx.channel);
+    bool end = ptt_up || (wide && !input_nxdn96_ptt_valid(tx.ptt_press));
+    uint32_t tot = timeout_s();
 
+    if (wide && (tx.state == TX_NX96_WAIT || tx.state == TX_ON)) {
+        radio_tx96_state_t state = radio_transmit_nxdn96_state(tx.ptt_press);
+        if (end || state == RADIO_TX96_DONE || (tx.state == TX_ON && state != RADIO_TX96_ON)) {
+            // The RF path owns the release tail. This only leaves the presentation and drops the request.
+            stop();
+            ui_timer_stop();
+            ui_pop();
+            return false;
+        }
+        if (tx.state == TX_NX96_WAIT && state == RADIO_TX96_ON) {
+            tx.start_ms = systime_get_ms();
+            tx.state = TX_ON;
+            ui_timer_start(NX96_WATCH_MS);
+            return true;
+        }
+        if (ev->type == UI_EVENT_TIMER) {
+            ui_timer_start(NX96_WATCH_MS);
+            return tx.state == TX_ON;
+        }
+        return false; // no legacy timeout beep or tone on the guarded bench call
+    }
     if (sequence.length) {
         return handle_sequence(ev);
     }
@@ -372,7 +427,7 @@ static bool handle(const ui_event_t *ev)
     }
     if (end) {
         end_signal();
-        if ((tx.state == TX_ON) && !dmr()) {
+        if ((tx.state == TX_ON) && !dmr() && !codeplug_channel_nxdn96(&tx.channel)) {
             aprs_after_ptt(); // the PTT mode's beacon
         }
         if (tx.latched && (ev->key == UI_KEY_RED)) {
@@ -456,10 +511,12 @@ static void draw_bottom(void)
 {
     bars_mode_t bottom = {0};
     int power = (tx.channel.libre_dmr_power != 0) ? (tx.channel.libre_dmr_power - 1) : settings.tx_power_level;
+    bool wide_nxdn = codeplug_channel_nxdn96(&tx.channel);
 
-    bottom.mode = codeplug_mode_name(tx.channel.mode);
-    bottom.item1 = bars_power_label(power);
-    bottom.item2 = (tx.channel.mode == CODEPLUG_MODE_NXDN) ? "6.25K" : ((tx.channel.flag4 & FLAG4_WIDE) ? "25K" : "12.5K");
+    bottom.mode = wide_nxdn ? "NXDN96" : codeplug_mode_name(tx.channel.mode);
+    bottom.item1 = bars_power_label(wide_nxdn ? 0 : power);
+    bottom.item2 = (tx.channel.mode == CODEPLUG_MODE_NXDN) ? (wide_nxdn ? "12.5K" : "6.25K")
+                                                         : ((tx.channel.flag4 & FLAG4_WIDE) ? "25K" : "12.5K");
     bars_draw_mode(&bottom);
 }
 
@@ -497,7 +554,7 @@ static void draw_refused(void)
         snprintf(big, sizeof(big), "%s", text(TEXT_UI_NO_REPEATER));
         hint = tx.latched ? NULL : text(TEXT_UI_RELEASE_PTT); // latched: it closes by itself
     } else if (timeout) {
-        uint32_t tot = tx.channel.tot * TOT_UNIT_S;
+        uint32_t tot = timeout_s();
 
         snprintf(big, sizeof(big), "%lu:%02lu", (unsigned long)(tot / 60), (unsigned long)(tot % 60));
         hint = tx.latched ? NULL : text(TEXT_UI_RELEASE_PTT); // latched: it closes by itself
@@ -506,7 +563,7 @@ static void draw_refused(void)
         hint = text(TEXT_UI_RF_NO_LOCK_HINT);
     } else if (tx.refused == RADIO_TX_RX_ONLY) {
         snprintf(big, sizeof(big), "%s", text(TEXT_RX_ONLY));
-        hint = text(TEXT_UI_RX_ONLY_HINT);
+        hint = codeplug_channel_nxdn96(&tx.channel) ? "Simplex only. Check Channel Details." : text(TEXT_UI_RX_ONLY_HINT);
     } else if (tx.refused == RADIO_TX_RX_MODE) {
         snprintf(big, sizeof(big), "%s %s", codeplug_mode_name(tx.channel.mode), text(TEXT_RX_ONLY));
         hint = text(TEXT_UI_RX_MODE_HINT);
@@ -536,7 +593,7 @@ static void draw_refused(void)
 // is on the right on its baseline
 static void draw_timer(void)
 {
-    uint32_t tot = tx.channel.tot * TOT_UNIT_S;
+    uint32_t tot = timeout_s();
     int32_t since = (int32_t)(ui_frame_ms() - tx.start_ms); // the frame's time: the same second in each window
     uint32_t elapsed = ((tx.state == TX_ON) && (since > 0)) ? ((uint32_t)since / 1000) : 0;
     uint32_t seconds = (tot > 0) ? ((elapsed < tot) ? (tot - elapsed) : 0) : elapsed;
@@ -571,7 +628,9 @@ static void chip_add(icons_id_t icon, const char *chip_text, theme_colour_t colo
 
 static void draw(void)
 {
-    bars_status_t bar = {.state = BARS_TRANSMITTING}; // the bar red; FM has no items
+    bool wide = codeplug_channel_nxdn96(&tx.channel);
+    bool showing_tx = !wide || (tx.state == TX_ON && radio_transmit_nxdn96_state(tx.ptt_press) == RADIO_TX96_ON);
+    bars_status_t bar = {.state = showing_tx ? BARS_TRANSMITTING : BARS_IDLE};
     char ts[8];
     char cc[12];
 
@@ -613,7 +672,9 @@ static void draw(void)
         }
         chip_add(ICONS_COUNT, cc, THEME_COLOUR_TEXT_DIM, false);
     }
-    draw_timer();
+    if (showing_tx) {
+        draw_timer();
+    }
     draw_bottom();
 }
 

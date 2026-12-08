@@ -326,8 +326,12 @@ static void channel_to_vfo(void)
     if (!load_channel()) {
         return;
     }
-    memcpy((uint8_t *)vfo_screen_vfo(number) + NAME_OFFSET, (uint8_t *)&channel + NAME_OFFSET,
-           STORED_SIZE - NAME_OFFSET);
+    codeplug_channel_t *v = vfo_screen_vfo(number);
+    memcpy((uint8_t *)v + NAME_OFFSET, (const uint8_t *)&channel + NAME_OFFSET, STORED_SIZE - NAME_OFFSET);
+    codeplug_set_vfo_nxdn96(v, codeplug_channel_nxdn96(&channel)); // copy the rate, never the TX permission
+    if (codeplug_channel_nxdn96(v)) {
+        v->flag4 |= CODEPLUG_FLAG4_RX_ONLY; // even if a reboot or rate change brings the VFO back to NXDN48
+    }
     vfo_screen_save(number);
     vfo_screen_show();
 }
@@ -338,8 +342,14 @@ static void vfo_to_channel(void)
     if (!load_channel()) {
         return;
     }
-    memcpy((uint8_t *)&channel + NAME_OFFSET, (uint8_t *)vfo_screen_vfo(vfo_screen_current()) + NAME_OFFSET,
-           STORED_SIZE - NAME_OFFSET);
+    const codeplug_channel_t *v = vfo_screen_vfo(vfo_screen_current());
+    const bool was_wide = codeplug_channel_nxdn96(&channel);
+    memcpy((uint8_t *)&channel + NAME_OFFSET, (const uint8_t *)v + NAME_OFFSET, STORED_SIZE - NAME_OFFSET);
+    (void)codeplug_set_nxdn96_tx(&channel, false);
+    codeplug_set_channel_nxdn96(&channel, codeplug_channel_nxdn96(v));
+    if (was_wide || codeplug_channel_nxdn96(&channel)) {
+        channel.flag4 |= CODEPLUG_FLAG4_RX_ONLY;
+    }
     codeplug_write_channel(ref, &channel);
 }
 

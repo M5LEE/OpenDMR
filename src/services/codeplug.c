@@ -40,6 +40,7 @@
 #include "task.h"
 #include "flash.h"
 #include "codeplug.h"
+#include "crc.h"
 #include "power.h"
 #include "tones.h"
 
@@ -75,6 +76,8 @@
 
 _Static_assert(offsetof(codeplug_channel_t, not_in_codeplug_flag) == CHANNEL_SIZE,
                "a channel is 56 bytes in the codeplug");
+_Static_assert(sizeof(codeplug_channel_t) == 64 && offsetof(codeplug_channel_t, not_in_codeplug_distance_x10) == 60,
+               "the memory identifier must fit in the old RAM padding");
 
 static uint8_t zones_in_use[ZONE_IN_USE_SIZE];
 static uint8_t channels_in_use[(CHANNEL_BANKS * CHANNELS_PER_BANK) / 8];
@@ -431,6 +434,13 @@ static const uint8_t analog_modes[] = {CODEPLUG_MODE_FM, CODEPLUG_MODE_AM, CODEP
 #define OPENDMR_MODE_M17 (OPENDMR_MODE_TAG | 6)  // with mode 1 (digital)
 #define OPENDMR_MODE_YSF (OPENDMR_MODE_TAG | 7)  // with mode 1 (digital)
 #define OPENDMR_MODE_DSTAR (OPENDMR_MODE_TAG | 8) // with mode 1 (digital)
+// NXDN memory extension: mode stays NXDN48 and the on-disk Rx Only bit stays set for older firmware.
+// The signature uses unused2 (no NXDN use) and the low nibble of vfo_flag5 (stock OpenDMR/CPS keep it).
+// For TX, vfo_offset_freq (unused on memories) holds an integrity check bound to channel number, RX/TX and RAN.
+// Older CPS versions can preserve unknown bits; a retune or copy must not reuse an old permission.
+#define NXDN96_MEMORY_RX 0xB2
+#define NXDN96_MEMORY_TX 0xB3
+#define NXDN96_MEMORY_TAG 0x06
 #define MODE_ORDER   ((int)(sizeof(mode_order) / sizeof(mode_order[0])))
 
 const char *codeplug_mode_name(uint8_t mode)
@@ -475,9 +485,118 @@ static void channel_from_codeplug(codeplug_channel_t *channel)
     channel->rx_tone = css_from_codeplug(channel->rx_tone);
     channel->tx_tone = css_from_codeplug(channel->tx_tone);
     channel->not_in_codeplug_flag = 0;
+    channel->not_in_codeplug_reserved = 0;
+    channel->not_in_codeplug_channel = 0;
     channel->not_in_codeplug_distance_x10 = -1;
     if (channel->sql > SQUELCH_MAX) {
         channel->sql = SQUELCH_DEFAULT; // not used by the stock firmware: may be anything
+    }
+}
+
+static uint16_t nx96_memory_guard(const codeplug_channel_t *channel, int number)
+{
+    const uint8_t data[] = {(uint8_t)number, (uint8_t)(number >> 8), codeplug_nxdn_ran(channel),
+                            (uint8_t)channel->rx_freq, (uint8_t)(channel->rx_freq >> 8),
+                            (uint8_t)(channel->rx_freq >> 16), (uint8_t)(channel->rx_freq >> 24),
+                            (uint8_t)channel->tx_freq, (uint8_t)(channel->tx_freq >> 8),
+                            (uint8_t)(channel->tx_freq >> 16), (uint8_t)(channel->tx_freq >> 24)};
+    return crc16(&CRC16_DMR, data, sizeof(data));
+}
+
+static bool nx96_memory_tagged(const codeplug_channel_t *channel)
+{
+    return (channel->vfo_flag5 & 0x0F) == NXDN96_MEMORY_TAG &&
+           (channel->unused2 == NXDN96_MEMORY_RX || channel->unused2 == NXDN96_MEMORY_TX);
+}
+
+static void nx96_memory_clear(codeplug_channel_t *channel)
+{
+    channel->unused2 = 0;
+    channel->vfo_flag5 &= VFO_STEP_MASK;
+    channel->vfo_offset_freq = 0;
+}
+
+static void cps_overlay(uint8_t *field, uint32_t at, uint32_t length, uint32_t address, const uint8_t *sector)
+{
+    const uint32_t first = at > address ? at : address;
+    const uint32_t stop = at + length < address + FLASH_SECTOR_SIZE ? at + length : address + FLASH_SECTOR_SIZE;
+    if (first < stop) {
+        memcpy(field + (first - at), sector + (first - address), stop - first);
+    }
+}
+
+bool codeplug_cps_channel_sector_allowed(uint32_t address, const uint8_t *sector)
+{
+    // The old CPS cannot request or revoke an opt-in. Refuse incompatible edits instead of silently changing its
+    // sector (which would fail the CPS's readback CRC). Compare a whole record, even across a sector boundary.
+    const uint32_t end = address + FLASH_SECTOR_SIZE;
+    for (int bank = 0; bank < CHANNEL_BANKS; bank++) {
+        const uint32_t header = bank_header_address(bank);
+        const uint32_t first = header + BANK_HEADER_SIZE;
+        if (end <= header || address >= first + CHANNELS_PER_BANK * CHANNEL_SIZE) {
+            continue;
+        }
+        uint8_t bits[BANK_HEADER_SIZE], next_bits[BANK_HEADER_SIZE];
+        if (!flash_read(header, bits, sizeof(bits))) {
+            return false;
+        }
+        memcpy(next_bits, bits, sizeof(bits));
+        cps_overlay(next_bits, header, sizeof(bits), address, sector);
+        for (int slot = 0; slot < CHANNELS_PER_BANK; slot++) {
+            const uint32_t at = first + slot * CHANNEL_SIZE;
+            const bool used_changed = (bits[slot / 8] ^ next_bits[slot / 8]) & (1u << (slot % 8));
+            if (!used_changed && (end <= at || address >= at + CHANNEL_SIZE)) {
+                continue;
+            }
+            codeplug_channel_t before, after;
+            if (!flash_read(at, (uint8_t *)&before, CHANNEL_SIZE)) {
+                return false;
+            }
+            memcpy(&after, &before, CHANNEL_SIZE);
+            cps_overlay((uint8_t *)&after, at, CHANNEL_SIZE, address, sector);
+            const bool was_tagged = nx96_memory_tagged(&before);
+            const bool wants_tag = nx96_memory_tagged(&after);
+            if ((was_tagged || wants_tag) && !(after.flag4 & CODEPLUG_FLAG4_RX_ONLY)) {
+                return false; // neither RX nor TX extension can drop the on-disk downgrade inhibit
+            }
+            const bool was_tx = was_tagged && before.unused2 == NXDN96_MEMORY_TX;
+            const bool wants_tx = wants_tag && after.unused2 == NXDN96_MEMORY_TX;
+            if (was_tx || wants_tx) {
+                // A pre-existing TX tag is not consent if the original legacy inhibit was absent.
+                if (!was_tx || !wants_tx || !(before.flag4 & CODEPLUG_FLAG4_RX_ONLY) || used_changed ||
+                    before.mode != after.mode || before.opendmr_mode != after.opendmr_mode ||
+                    before.rx_freq != after.rx_freq || before.tx_freq != after.tx_freq ||
+                    codeplug_nxdn_ran(&before) != codeplug_nxdn_ran(&after) ||
+                    before.contact != after.contact ||
+                    ((before.libre_dmr_flag1 ^ after.libre_dmr_flag1) & CODEPLUG_FLAG1_OPTIONAL_DMR_ID) ||
+                    codeplug_channel_dmr_id(&before) != codeplug_channel_dmr_id(&after) ||
+                    before.vfo_offset_freq != after.vfo_offset_freq) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+static void nx96_memory_from_codeplug(codeplug_channel_t *channel, int number, bool digital_record)
+{
+    if (!nx96_memory_tagged(channel)) {
+        return;
+    }
+    const bool guarded = digital_record && channel->unused2 == NXDN96_MEMORY_TX &&
+                         (channel->flag4 & CODEPLUG_FLAG4_RX_ONLY) &&
+                         channel->vfo_offset_freq == nx96_memory_guard(channel, number);
+    // The extension must not propagate to a VFO or permit TX after an old editor changed the channel's mode.
+    nx96_memory_clear(channel);
+    channel->flag4 |= CODEPLUG_FLAG4_RX_ONLY;
+    if (channel->mode != CODEPLUG_MODE_NXDN) {
+        return;
+    }
+    channel->not_in_codeplug_flag |= CODEPLUG_RAM_NXDN96;
+    if (guarded && codeplug_nxdn96_simplex(channel) && codeplug_frequency_can_transmit(channel->tx_freq)) {
+        channel->flag4 &= (uint8_t)~CODEPLUG_FLAG4_RX_ONLY;
+        (void)codeplug_set_nxdn96_tx(channel, true);
     }
 }
 
@@ -508,7 +627,10 @@ bool codeplug_get_channel(int number, codeplug_channel_t *channel)
         !flash_read(channel_address(number), (uint8_t *)channel, CHANNEL_SIZE)) {
         return false;
     }
+    const bool digital_record = channel->mode == 1;
     channel_from_codeplug(channel);
+    channel->not_in_codeplug_channel = (uint16_t)number;
+    nx96_memory_from_codeplug(channel, number, digital_record);
     return true;
 }
 
@@ -568,6 +690,18 @@ bool codeplug_write_channel(int number, const codeplug_channel_t *channel)
         return false;
     }
     channel_to_codeplug(channel, &stored);
+    if (codeplug_channel_nxdn96(channel)) {
+        const bool allow_tx = !(channel->not_in_codeplug_flag & CODEPLUG_RAM_VFO) &&
+                              codeplug_channel_nxdn96_tx(channel) && codeplug_frequency_can_transmit(channel->tx_freq);
+        codeplug_set_nxdn_ran(&stored, codeplug_nxdn_ran(channel));
+        stored.vfo_flag5 = (uint8_t)((stored.vfo_flag5 & VFO_STEP_MASK) | NXDN96_MEMORY_TAG);
+        stored.unused2 = allow_tx ? NXDN96_MEMORY_TX : NXDN96_MEMORY_RX;
+        stored.vfo_offset_freq = allow_tx ? nx96_memory_guard(channel, number) : 0;
+        stored.flag4 |= CODEPLUG_FLAG4_RX_ONLY;
+    } else if (nx96_memory_tagged(&stored)) {
+        nx96_memory_clear(&stored);
+        stored.flag4 |= CODEPLUG_FLAG4_RX_ONLY;
+    }
     return flash_write(channel_address(number), (const uint8_t *)&stored, CHANNEL_SIZE);
 }
 

@@ -135,7 +135,8 @@ int main(void)
     systime_init();
     debug_log_start(); // the version, the clock, the last reset into the debug log
     hotspot_init();
-    cable_link_cli = cli_command; // the command line over the cable (docs/cli.md, tools/debug/radio.py)
+    // This experimental TX image deliberately does not expose the cable command interpreter.
+    // CPS reads and the separately consented firmware-update path remain available.
     cable_link_init();
     input_start();
     radio_start();

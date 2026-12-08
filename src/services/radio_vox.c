@@ -57,7 +57,8 @@ static uint16_t vox_window_max = 0;    // the loudest ADC reading of this VOX_SA
 
 static bool vox_wanted(void)
 {
-    return rs.has_channel && (rs.channel.flag4 & FLAG4_VOX) && !codeplug_channel_rx_only(&rs.channel) &&
+    return rs.has_channel && (rs.channel.flag4 & FLAG4_VOX) && !codeplug_channel_nxdn96(&rs.channel) &&
+           !codeplug_channel_rx_only(&rs.channel) &&
            codeplug_mode_can_transmit(rs.channel.mode) && (settings.vox_threshold != 0);
 }
 

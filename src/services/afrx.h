@@ -52,6 +52,7 @@ typedef struct {
     const voice_play_cfg_t *play;    // its playback
     void (*rx_init)(void);           // the receiver's state from scratch (starting, and after transmitting)
     void (*samples)(int16_t *x, int n); // a recorded half
+    void (*capture_gap)(void);       // optional: a missing capture half, before delivering more samples
     void (*poll)(void);              // every few ms after the halves: timeouts (or NULL)
     void (*end_call)(void);          // a call shown ended now (stopping, transmitting; or NULL)
     void (*transmit)(void);          // the PTT held: the transmission, until the PTT is released (afrx_ptt())

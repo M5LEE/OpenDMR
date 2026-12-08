@@ -107,6 +107,7 @@ uint32_t p25_phy_tx_level(void); // dibits in the FIFO
 void p25_phy_tx_pad(void);        // zeros up to a whole block (after the last data unit)
 uint32_t p25_phy_tx_room(void);
 int p25_phy_tx_begin(bool low_power);
+int p25_phy_tx_begin96(uint32_t press, uint32_t frequency); // only this physical press may start a guarded NXDN96 call
 // ... its timing (the modem's send timer, from the physical layer reset) started at systime_get_us() at (0: at once;
 // at least TX_RF_SETUP_MS + ~2 ms ahead: else late), the reset's time kept in p25_phy_tx_reset_us
 int p25_phy_tx_begin_at(bool low_power, uint32_t at);

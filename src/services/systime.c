@@ -52,6 +52,7 @@
 #include "power.h"
 #include "rotary.h"
 #include "battery.h"
+#include "radio_hooks.h"
 
 #define SYSTIME_MONITOR_STALL_MS  2000
 #define SYSTIME_WATCHDOG_STALL_MS 5000  // a stall this long: the watchdog no longer fed
@@ -94,6 +95,7 @@ static void RAM_CODE systime_isr(void)
 
     (void)TIMER_EOI(1);
     systime_ms++;
+    radio_phy_tx96_watchdog(systime_ms);
     power_check_1ms();
     rotary_update_1ms();
     if ((systime_ms % 1000) == 0) {

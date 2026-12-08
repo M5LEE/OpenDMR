@@ -437,5 +437,6 @@ void qso_panel_draw_nxdn(const nxdn_call_t *call, const char *channel_name, cons
     char ran_text[12];
 
     snprintf(ran_text, sizeof(ran_text), "RAN %u", (unsigned)call->ran);
-    draw(&shown, "NXDN", NULL, NULL, channel_name, power, ran_text, dmr_ids_lookup_for(CODEPLUG_MODE_NXDN));
+    draw(&shown, call->rate9600 ? "NXDN96" : "NXDN", NULL, NULL, channel_name, power, ran_text,
+         dmr_ids_lookup_for(CODEPLUG_MODE_NXDN));
 }

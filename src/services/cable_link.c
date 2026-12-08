@@ -48,6 +48,7 @@
 #include "flash.h"
 #include "hal.h"
 #include "settings.h"
+#include "codeplug.h"
 #include "datetime.h"
 #include "hotspot.h"
 #include "dmr_ids.h"
@@ -62,6 +63,7 @@
 #include "font_cjk.h"
 #include "debug_log.h"
 #include "crc.h"
+#include "keys.h"
 
 #define CPS_REQUEST_IDLE_MS   5   // a request without a known length is complete after this silence
 #define CPS_REQUEST_LOST_MS   200 // a request with a known length that stopped short: a debug one is handled anyway, any
@@ -94,12 +96,14 @@
 static volatile uint8_t request[CABLE_LINK_BUFFER_SIZE];
 static volatile uint8_t reply[CABLE_LINK_BUFFER_SIZE];
 static volatile uint32_t request_length = 0;
+static volatile bool request_only_break;
 static volatile uint32_t last_byte_ms = 0;   // 1 ms timer (systime: still counts when the tick stalls)
 static volatile uint32_t last_byte_tick = 0; // FreeRTOS tick (still counts when the 1 ms timer stops)
 static volatile bool handling = false;
 static volatile bool used = false;           // a request handled since the start
 static volatile uint32_t used_ms = 0;        // when the last one was
-static volatile uint32_t quiet_until = 0;
+static volatile uint32_t ptt_busy_at;
+static volatile bool ptt_busy;
 static volatile bool restart_asked = false;
 static volatile bool update_asked = false;
 
@@ -126,7 +130,7 @@ static StaticTask_t task_tcb;
 static StackType_t task_stack[512];
 static TaskHandle_t task_handle = NULL;
 
-static void RAM_CODE rx_byte(uint8_t c)
+static void RAM_CODE rx_byte(uint8_t c, bool ptt_break)
 {
     BaseType_t woken = pdFALSE;
 
@@ -136,6 +140,7 @@ static void RAM_CODE rx_byte(uint8_t c)
     }
     // Bytes arriving while a request is handled are dropped: the CPS and the tool wait for each reply
     if ((handling == false) && (request_length < CABLE_LINK_BUFFER_SIZE)) {
+        request_only_break = ptt_break && request_length == 0;
         request[request_length++] = c;
     }
     last_byte_ms = systime_get_ms();
@@ -152,6 +157,15 @@ static bool silent_for(uint32_t ms)
 {
     return ((systime_get_ms() - last_byte_ms) >= ms) ||
            ((xTaskGetTickCountFromISR() - last_byte_tick) >= pdMS_TO_TICKS(ms));
+}
+
+// The frame boundary is a minimum interval, not just a timeout. Allow one extra tick for timestamp rounding
+// on either clock (both 1 kHz on this port). TIMER1 has been seen to stop while the scheduler tick keeps going.
+// Called with IRQs masked so the last-byte clocks and pending UART data are checked together.
+static bool update_frame_ended(void)
+{
+    return ((systime_get_ms() - last_byte_ms > CPS_REQUEST_IDLE_MS) ||
+            (xTaskGetTickCountFromISR() - last_byte_tick > pdMS_TO_TICKS(CPS_REQUEST_IDLE_MS))) && uart0_rx_idle();
 }
 
 // Length of the request, 0 while not known yet
@@ -181,17 +195,24 @@ static uint32_t expected_length(uint32_t received)
         // else it never completes and the link stays deaf until a power cycle (#125)
         return (length > CABLE_LINK_BUFFER_SIZE) ? 8 : length;
     }
-    if ((request[0] == 'D') && (received >= 2) && (request[1] == 'U')) {
-        return 6; // 'D' 'U' "UPD!": the firmware update
+    if (request[0] == 'D') {
+        if (received < 2) {
+            return 2; // no dispatch with a stale subcommand byte after a partial header
+        }
+        switch (request[1]) {
+            case 'U': return 6; // the firmware update
+            case 'S': return 4; // set speed
+            case 'Y': return 2; // confirm speed
+            case 'K': return 6; // sector CRC
+            case 'Z': return 8; // packed read
+            default: break;
+        }
     }
     if ((request[0] == 'D') && (received >= 2) && (request[1] == 't')) {
         // the test interface (app/cli.c): two length bytes, then the command line
         uint32_t length = (received < 4) ? 4 : (4 + (((uint32_t)request[2] << 8) | request[3]));
 
         return (length > CABLE_LINK_BUFFER_SIZE) ? 4 : length;
-    }
-    if ((request[0] == 'D') && (received >= 2) && (request[1] == 'Z')) {
-        return 8; // a packed read (debug.c)
     }
     return 0;
 }
@@ -421,7 +442,8 @@ static uint32_t handle_write(void)
 
                 security_keep_block(address, sector_buffer); // the CPS can't change the lock PIN
                 extra_options_keep_block(address, sector_buffer);
-                ok = flash_write_sector_raw(FLASH_WINDOW_BASE + address, sector_buffer);
+                ok = codeplug_cps_channel_sector_allowed(address, sector_buffer) &&
+                     flash_write_sector_raw(FLASH_WINDOW_BASE + address, sector_buffer);
                 if (ok && (((address >= DMR_IDS_AREA_1) && (address < DMR_IDS_AREA_1_END)) ||
                            ((address >= DMR_IDS_AREA_2) && (address < DMR_IDS_AREA_2_END)))) {
                     dmr_ids_init(); // the DMR ID database (cpsHandleCommand() dmrIDCacheInit())
@@ -488,10 +510,11 @@ static void restart(void)
 
 // 'D' 'U' "UPD!": the firmware update over the cable (services/serial_update.c, tools/debug/fw_update.py); not while
 // transmitting. Reply 'D' 'U' ok(1) area(4) size(4): the RAM for the PC's update program (big endian)
-static uint32_t handle_update(void)
+static uint32_t handle_update(uint32_t received, bool from_monitor)
 {
-    bool ok = (request[2] == 'U') && (request[3] == 'P') && (request[4] == 'D') && (request[5] == '!') &&
-              !radio_is_transmitting() && !trxTransmissionEnabled;
+    bool ok = (received == 6) && !from_monitor && (request[2] == 'U') && (request[3] == 'P') &&
+              (request[4] == 'D') && (request[5] == '!') && !radio_is_transmitting() && !trxTransmissionEnabled &&
+              keys_firmware_update_consent();
     uint32_t area = serial_update_area(), size = serial_update_area_size();
 
     reply[0] = 'D';
@@ -586,7 +609,8 @@ void cable_link_handle_pending(bool from_monitor)
 
     uint32_t expected = expected_length(received);
 
-    if ((expected != 0) && (received < expected) && (request[0] != 'D') && silent_for(CPS_REQUEST_LOST_MS)) {
+    const bool debug = received >= 2 && request[0] == 'D' && request[1] == 't' && cable_link_cli;
+    if ((expected != 0) && (received < expected) && !debug && silent_for(CPS_REQUEST_LOST_MS)) {
         // bytes lost on the cable (#125): dropped and refused; a sector being written stays prepared (the CPS sends
         // the same 'X' 2 again, and checks the sector's CRC at the end)
         handling = true;
@@ -598,15 +622,35 @@ void cable_link_handle_pending(bool from_monitor)
     }
     if (!(((expected != 0) && (received >= expected)) ||
           ((expected == 0) && silent_for(CPS_REQUEST_IDLE_MS)) ||
-          ((request[0] == 'D') && silent_for(CPS_REQUEST_LOST_MS)))) {
+          (debug && silent_for(CPS_REQUEST_LOST_MS)))) {
         return;
     }
 
+    // The updater sends one frame and waits for a reply. A six-byte prefix is not the frame boundary.
+    // Freeze the boundary, byte count and UART state together; do not hold IRQs off across the reply.
+    uint32_t psr = irq_save();
+    received = request_length;
+    const bool lone_break = received == 1 && request_only_break;
+    if (handling || received == 0 ||
+        ((lone_break || (received >= 2 && request[0] == 'D' && request[1] == 'U')) && !update_frame_ended())) {
+        irq_restore(psr);
+        return;
+    }
+    // A BREAK is ignored only once the complete frame consists of that one byte. A prefix,
+    // suffix or other bytes still shifting in cannot be erased from the frame.
+    if (lone_break) {
+        request_length = 0;
+        request_only_break = false;
+        irq_restore(psr);
+        return;
+    }
     handling = true;
     if ((request[0] == 'R') || (request[0] == 'X') || (request[0] == 'W') || (request[0] == 'C') ||
         (request[0] == 'D')) {
-        quiet_until = now + CPS_LINK_BUSY_MS; // the bytes on the cable can read as the PTT of the jack
+        ptt_busy_at = now; // the bytes on the cable can read as the PTT of the jack
+        ptt_busy = true;
     }
+    irq_restore(psr);
 
     uint32_t reply_length;
 
@@ -628,7 +672,7 @@ void cable_link_handle_pending(bool from_monitor)
             break;
         case 'D':
             if (request[1] == 'U') {
-                reply_length = handle_update();
+                reply_length = handle_update(received, from_monitor);
             } else if (request[1] == 'S') {
                 reply_length = handle_speed();
             } else if (request[1] == 'Y') {
@@ -677,7 +721,13 @@ bool cable_link_used_within(uint32_t ms)
 
 bool cable_link_is_busy(void)
 {
-    return ((int32_t)(quiet_until - systime_get_ms()) > 0);
+    uint32_t psr = irq_save();
+    if (ptt_busy && systime_get_ms() - ptt_busy_at >= CPS_LINK_BUSY_MS) {
+        ptt_busy = false; // only a new cable request can arm this window again
+    }
+    bool busy = ptt_busy;
+    irq_restore(psr);
+    return busy;
 }
 
 static void cable_link_task(void *arg)

@@ -33,10 +33,15 @@
 #include <stdint.h>
 
 typedef void (*uart_rx_handler_t)(uint8_t c); // called from the interrupt for each byte received
+typedef void (*uart0_rx_handler_t)(uint8_t c, bool ptt_break); // an isolated shared-line BREAK is not a command
 
 // UART0: the programming cable (115200 8N1)
-void uart0_init(uint32_t baud, uart_rx_handler_t handler);
+void uart0_init(uint32_t baud, uart0_rx_handler_t handler);
 void uart0_write(const uint8_t *data, uint32_t length);
+bool uart0_rx_idle(void); // no UART activity and no received byte waiting for its interrupt
+typedef enum { UART0_PTT_BLOCKED, UART0_PTT_PENDING, UART0_PTT_QUIET } uart0_ptt_status_t;
+uart0_ptt_status_t uart0_ptt_status(uint32_t now, uint32_t *breaks); // caller holds the IRQ mask
+bool uart0_ptt_quiet(uint32_t now, uint32_t *breaks); // serial evidence since the last idle PTT sample, IRQs masked
 void uart0_set_divisor(uint32_t divisor); // baud = 84 MHz / 16 / divisor, once what was written has gone out
 uint32_t uart0_divisor(uint32_t baud);    // the divisor of a baud rate
 

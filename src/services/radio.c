@@ -49,6 +49,8 @@
 #include "radio_fsm.h"
 #include "radio_internal.h"
 #include "p25_radio.h"
+#include "nxdn_radio.h"
+#include "input.h"
 
 #define RADIO_TASK_PRIORITY 4
 #define SCAN_SAMPLE_MS      5 // scanning a digital channel: the signal read this often (radio_scan_peak())
@@ -69,11 +71,28 @@ static rfsm_t fsm;
 
 // The backend of the transmission on: chosen when it starts (fsm_tx_begin()), used to stop and end it
 static const tx_backend_t *tx_on;
+// The admitted press is owned by the radio task, not by the pending UI request below.
+static uint32_t tx96_owner;
 
 // Set when the beacon frame has gone out (fsm_beacon_send()); fsm_pass() then tells the machine RFSM_TX_DONE
 static bool beacon_done;
 
+// The NXDN96 PTT screen binds its request to the same simplex memory or VFO, frequency and RAN.
+static struct {
+    bool active;
+    bool done;
+    uint32_t frequency, press; // retain the last accepted press even after clearing active
+    int16_t ref;
+    uint8_t ran;
+} ptt96;
+
 /* The machine's questions */
+
+static bool ptt96_matches(const codeplug_channel_t *c)
+{
+    return codeplug_channel_nxdn96_tx(c) && (c->tx_freq == ptt96.frequency) &&
+           (codeplug_nxdn96_ref(c) == ptt96.ref) && (codeplug_nxdn_ran(c) == ptt96.ran);
+}
 
 // May this kind of transmission start? The checks on the channel tuned (receive only, mode, band), then its backend's
 static bool fsm_can_transmit(rfsm_tx_kind_t kind, uint16_t id)
@@ -81,6 +100,15 @@ static bool fsm_can_transmit(rfsm_tx_kind_t kind, uint16_t id)
     (void)id;
     if (tx_check(&rs.channel, rs.has_channel) != RADIO_TX_OK) {
         return false;
+    }
+    if (codeplug_channel_nxdn96(&rs.channel) || ((kind == RFSM_TX_KIND_VOICE) && ptt96.active)) {
+        // TX_DONE can retire this press and drain a queued PTT before fsm_pass() samples the level again.
+        if ((kind != RFSM_TX_KIND_VOICE) || !rs.ptt_down || !ptt96.active || ptt96.done ||
+            !rs.has_requested || rs.has_new_channel ||
+            !ptt96_matches(&rs.channel) || !ptt96_matches(&rs.requested) || rs.tx_without_tones || rs.is_scanning ||
+            rs.dual_watch || !rs.nxdn_running || !nxdn_radio_arm96(ptt96.press)) {
+            return false;
+        }
     }
     return (rs.tx[kind] != NULL) && rs.tx[kind]->can_start();
 }
@@ -116,6 +144,7 @@ static uint32_t fsm_listen_ms(rfsm_tx_kind_t kind)
 static void fsm_tx_begin(rfsm_tx_kind_t kind)
 {
     tx_on = rs.tx[kind];
+    tx96_owner = (kind == RFSM_TX_KIND_VOICE && ptt96.active && codeplug_channel_nxdn96(&rs.channel)) ? ptt96.press : 0;
     p25_ev_log(29, (uint16_t)kind); // the delay log (p25_radio.c): a transmission begins, any mode
     tx_on->start();
 }
@@ -127,6 +156,13 @@ static void fsm_tx_ending(void)
 
 static void fsm_tx_end(void)
 {
+    // Do not retire the request for a different press, even if the UI is scheduled during cleanup.
+    taskENTER_CRITICAL();
+    if (ptt96.active && tx96_owner && ptt96.press == tx96_owner) {
+        ptt96.done = true;
+    }
+    taskEXIT_CRITICAL();
+    tx96_owner = 0;
     tx_on->finished();
 }
 
@@ -177,9 +213,13 @@ static void fsm_notify(uint16_t id, rfsm_result_t result)
     }
 }
 
-// The PTT refused: nothing to do, the transmit screen shows why (radio_tx_check())
+// Let the guarded TX screen see a refusal even if the physical PTT is still held.
 static void fsm_ptt_refused(void)
 {
+    if (ptt96.active) {
+        ptt96.done = true;
+        post_signal();
+    }
 }
 
 /* The work of each tick (25 ms), by state: the machine calls receive_work() in RX, SCAN and BEACON_LISTEN,
@@ -269,7 +309,13 @@ static void fsm_pass(void)
     if (data_take_request(&id)) {
         rfsm_event(&fsm, RFSM_DATA_REQ, id);
     }
-    rfsm_ptt(&fsm, rs.ptt_down);
+    const uint32_t press = ptt96.active ? ptt96.press : 0;
+    const bool down = rs.ptt_down && (!press || (!ptt96.done && input_nxdn96_ptt_valid(press)));
+    if (tx96_owner && press != tx96_owner) {
+        // A release/repress can occur between passes. Deliver the old release before offering the new press.
+        rfsm_ptt(&fsm, false);
+    }
+    rfsm_ptt(&fsm, down);
 
     // 2. the tick
     rfsm_event(&fsm, RFSM_TICK, 0);
@@ -279,7 +325,8 @@ static void fsm_pass(void)
         beacon_done = false;
         rfsm_event(&fsm, RFSM_TX_DONE, 0);
     }
-    if ((fsm.state == RFSM_TX_ENDING) && !tx_on->sending()) {
+    if (((fsm.state == RFSM_TX_ENDING) ||
+         ((fsm.state == RFSM_TX_VOICE) && codeplug_channel_nxdn96(&rs.channel))) && !tx_on->sending()) {
         rfsm_event(&fsm, RFSM_TX_DONE, 0);
     }
     if (fsm.state == RFSM_DATA_SEND) {
@@ -418,18 +465,60 @@ bool radio_monitoring_channel(const codeplug_channel_t *channel)
 void radio_transmit(bool on)
 {
     if (on) {
-        rs.tx_without_tones = false;
         radio_monitor(NULL);
     }
+    taskENTER_CRITICAL();
+    if (on) {
+        rs.tx_without_tones = false;
+    }
+    ptt96.active = false;
     rs.ptt_down = on;
+    taskEXIT_CRITICAL();
     radio_wake();
+}
+
+bool radio_transmit_nxdn96(const codeplug_channel_t *channel, uint32_t press)
+{
+    if (!channel || !codeplug_channel_nxdn96_tx(channel) || !press || !codeplug_nxdn96_ref(channel)) {
+        return false;
+    }
+    taskENTER_CRITICAL();
+    if ((press == ptt96.press) || !input_nxdn96_ptt_valid(press)) {
+        taskEXIT_CRITICAL();
+        return false;
+    }
+    ptt96.press = press;
+    ptt96.frequency = channel->tx_freq;
+    ptt96.ref = codeplug_nxdn96_ref(channel);
+    ptt96.ran = codeplug_nxdn_ran(channel);
+    ptt96.active = true;
+    ptt96.done = false;
+    rs.tx_without_tones = false;
+    rs.ptt_down = true;
+    taskEXIT_CRITICAL();
+    radio_monitor(NULL);
+    radio_wake();
+    return true;
+}
+
+radio_tx96_state_t radio_transmit_nxdn96_state(uint32_t press)
+{
+    taskENTER_CRITICAL();
+    bool pending = ptt96.active && !ptt96.done && (press == ptt96.press) && input_nxdn96_ptt_valid(press);
+    radio_tx96_state_t state = !pending ? RADIO_TX96_DONE :
+                               radio_phy_tx96_held(press) ? RADIO_TX96_ON : RADIO_TX96_QUEUED;
+    taskEXIT_CRITICAL();
+    return state;
 }
 
 void radio_transmit_plain(void)
 {
     radio_monitor(NULL);
+    taskENTER_CRITICAL();
+    ptt96.active = false;
     rs.tx_without_tones = true;
     rs.ptt_down = true;
+    taskEXIT_CRITICAL();
     radio_wake();
 }
 

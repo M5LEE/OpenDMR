@@ -136,7 +136,11 @@ static void put_on_air(cli_out_t *out, const codeplug_channel_t *r)
             cli_put(out, "on_mode", "P25 %s", a); // "NAC 293"
             break;
         case CODEPLUG_MODE_NXDN:
-            cli_put(out, "on_mode", "NXDN ran=%u", (unsigned)codeplug_nxdn_ran(r));
+            cli_put(out, "on_mode", "%s ran=%u", codeplug_channel_nxdn96(r) ? "NXDN96" : "NXDN",
+                    (unsigned)codeplug_nxdn_ran(r));
+            if (codeplug_channel_nxdn96(r)) {
+                cli_put(out, "on_nxdn96_tx", "%u", (unsigned)codeplug_channel_nxdn96_tx(r));
+            }
             break;
         case CODEPLUG_MODE_M17:
             cli_put(out, "on_mode", "M17 can=%u", (unsigned)codeplug_m17_can(r));
@@ -189,7 +193,9 @@ static void state_channel(cli_out_t *out)
         tx_target_get(&r, &target);
         cli_put(out, "use", "mode=%s ts=%d sql=%u power=%u bw=%s tg=%lu", codeplug_mode_name(r.mode),
                  (r.flag2 & 0x40) ? 2 : 1, (unsigned)r.sql, (unsigned)r.libre_dmr_power,
-                 (r.flag4 & 0x02) ? "25" : "12.5", (unsigned long)target.id);
+                 (r.mode == CODEPLUG_MODE_NXDN) ? (codeplug_channel_nxdn96(&r) ? "12.5" : "6.25")
+                                                : ((r.flag4 & 0x02) ? "25" : "12.5"),
+                 (unsigned long)target.id);
         put_on_air(out, &r);
     }
 }
@@ -241,7 +247,7 @@ static const char *const KEY_NAMES[UI_KEY_COUNT] = {"green", "3",   "2",   "1", 
 // A key event into the UI queue, as the keypad task gives it
 static bool key_event(uint8_t key, int kind, uint8_t modifiers)
 {
-    ui_event_t ev = {.key = key, .modifiers = modifiers};
+    ui_event_t ev = {.key = key, .modifiers = modifiers, .what = UI_KEY_FROM_CLI};
 
     if ((kind == KIND_PRESS) || (kind == KIND_LONG) || (kind == KIND_RELEASE)) {
         ev.type = (kind == KIND_PRESS) ? UI_EVENT_KEY_PRESS
@@ -600,6 +606,9 @@ static bool parse_set(const cli_args_t *args, uint8_t mode_now, cli_set_t *s, cl
 // The values of s into c
 static void apply_values(codeplug_channel_t *c, const cli_set_t *s)
 {
+    if (((s->what & SET_RX) && (s->rx != c->rx_freq)) || ((s->what & SET_TX) && (s->tx != c->tx_freq))) {
+        codeplug_set_vfo_nxdn96_tx(c, false);
+    }
     if (s->what & SET_RX) {
         c->rx_freq = s->rx;
     }
@@ -607,7 +616,7 @@ static void apply_values(codeplug_channel_t *c, const cli_set_t *s)
         c->tx_freq = s->tx;
     }
     if (s->what & SET_MODE) {
-        c->mode = s->mode;
+        codeplug_set_mode(c, s->mode);
     }
     if (s->what & SET_TS) {
         c->flag2 = (uint8_t)((c->flag2 & ~0x40) | ((s->ts == 2) ? 0x40 : 0));

@@ -97,6 +97,7 @@ typedef enum {
 
 // What a key event comes from, besides a key (0)
 #define UI_KEY_FROM_VOX 0x0001 // radio.c: the VOX's PTT press and release
+#define UI_KEY_FROM_CLI 0x0002 // a synthetic cable key, not a physical key
 
 typedef struct {
     ui_event_type_t type;
@@ -105,6 +106,7 @@ typedef struct {
     bool long_press;
     int16_t steps;
     uint16_t what; // UI_EVENT_DATA: UI_DATA_x; a key event: UI_KEY_FROM_x, 0 from a key
+    uint32_t ptt_press; // token on a debounced physical PTT press only
 } ui_event_t;
 
 // The channel of a screen (ui_screen_t.channel) besides a channel, or NULL (none: the receiver off)

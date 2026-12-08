@@ -27,7 +27,7 @@
  */
 
 /*
- * OpenDMR, service: the NXDN48 receiver (nxdn_radio.h, nxdn/README.md).
+ * OpenDMR, service: NXDN48 and experimental clear NXDN96 EHR receive (nxdn_radio.h).
  *
  * The modem records its AF input (the FD6818's discriminator, the DMR settings kept) in two halves of 256 samples;
  * the task reads each half as the modem finishes it (every 32 ms) into nxdn_core.c, which finds the frames and decodes
@@ -63,6 +63,9 @@
 #include "dmr_compat.h"
 #include "voice_play.h"
 #include "afrx.h"
+#include "factory_cal.h"
+#include "input.h"
+#include "trx.h"
 
 #define PCM_FRAMES     16   // 320 ms of decoded voice
 #define PLAY_START     4    // frames queued before the playback starts: they come 4 at a time every 80 ms (an NXDN
@@ -119,11 +122,22 @@ volatile uint32_t nxdn_tx_low_power;    // not 0: 50 mW (tests with the radios s
 volatile uint32_t nxdn_tx_source;       // 0 the mic; 1 the AMBE frames of the flash test (nxdn_play_address)
 volatile uint32_t nxdn_tx_stats[4];     // calls, frames, encoder frames, underruns (the last call's)
 
+static bool receive96;
+static volatile bool tx96_pending; // a single physical PTT request, cleared on finish/fault as well as release
+static bool tx96_armed;
+static uint32_t tx96_frequency, tx96_press;
+static uint32_t tx96_mod_scale;
+static uint16_t tx96_dst;
+static bool tx96_individual;
+static bool in_superframe96;
+static uint8_t rx_ran96;
+static uint16_t rx_id96;
 static nxdn_call_t call;
 static bool ignored; // the call on the air is not for us (another unit called, another RAN)
 static TickType_t last_voice;
 static volatile TickType_t heard_at;
 static volatile bool heard;
+static const afrx_ops_t ops96_tx;
 
 
 /* ---- the call ---- */
@@ -163,9 +177,13 @@ static uint32_t rx_voice_logged; // voice frames of the call in the delay log (p
 static void call_begin(void)
 {
     if (!call.active) {
+        if (receive96) {
+            voice_play_cut(); // a previous call's tail must not be heard as part of this call
+        }
         rx_voice_logged = 0;
         memset(&call, 0, sizeof(call));
         call.active = true;
+        call.rate9600 = receive96;
         last_voice = xTaskGetTickCount(); // the timeout from now: a VCALL comes a frame before the voice (else poll()
                                           // ended the call at once with the last call's time, 2026-11-20)
         vocoderReset();
@@ -178,6 +196,7 @@ static void call_begin(void)
 static void call_end(void)
 {
     call.active = false;
+    in_superframe96 = false;
     voice_play_end(); // what is queued played out, then the speaker off
     memset(&super, 0, sizeof(super));
     call_publish();
@@ -237,10 +256,145 @@ static void voice(const uint8_t ambe[9])
     nxdn_radio_stats.vch++;
 }
 
+static void sync_gap96(void *ctx)
+{
+    (void)ctx;
+    heard = false;
+    if (call.active) {
+        call_end();
+    } else {
+        super.got = 0;
+    }
+}
+
+// Check all copies before applying any of them. A verified release, IV or unsupported VCALL wins.
+static bool stop96(const uint8_t *msg)
+{
+    uint8_t kind = msg[0] & 0x3F;
+    if ((kind == NXDN_MSG_TX_REL) || (kind == 0x03)) { // VCALL_IV
+        return true;
+    }
+    if (kind != NXDN_MSG_VCALL) {
+        return false;
+    }
+    uint8_t type = msg[2] >> 5;
+    uint16_t dst = (uint16_t)((msg[5] << 8) | msg[6]);
+    return ((msg[2] & 7) != 2) || ((msg[7] >> 6) != 0) ||
+           ((type != 0) && (type != NXDN_CALL_GROUP) && (type != NXDN_CALL_INDIVIDUAL)) ||
+           ((type == NXDN_CALL_INDIVIDUAL) && (dst != rx_id96));
+}
+
+static void vcall96(const uint8_t *msg, uint8_t ran)
+{
+    if ((msg[0] & 0x3F) == NXDN_MSG_VCALL) {
+        uint16_t src = (uint16_t)((msg[3] << 8) | msg[4]);
+        uint16_t dst = (uint16_t)((msg[5] << 8) | msg[6]);
+        uint8_t type = msg[2] >> 5;
+        if (call.active && ((call.src != src) || (call.dst != dst) || (call.type != type) || (call.ran != ran))) {
+            call_end();
+        }
+        call_begin();
+        call.type = type;
+        call.src = src;
+        call.dst = dst;
+        call.ran = ran;
+    }
+}
+
+static bool repeat_control96(const nxdn_frame_t *f, uint8_t facch_halves)
+{
+    const uint8_t *msg = f->facch[0];
+    return call.active && in_superframe96 && (facch_halves == 3) && ((msg[0] & 0x3F) == NXDN_MSG_VCALL) &&
+           (memcmp(msg, f->facch[1], sizeof(f->facch[0])) == 0) && ((msg[2] >> 5) == call.type) &&
+           (((msg[3] << 8) | msg[4]) == call.src) && (((msg[5] << 8) | msg[6]) == call.dst);
+}
+
+static void on_frame96(const nxdn_frame_t *f)
+{
+    if (!f->lich_ok) {
+        nxdn_radio_stats.lich_bad++;
+        sync_gap96(NULL);
+        return;
+    }
+    uint8_t func = NXDN_LICH_FUNC(f->lich);
+    if ((NXDN_LICH_RF(f->lich) != 2) || (func == 1)) {
+        sync_gap96(NULL);
+        return; // not conventional voice traffic
+    }
+    // A stolen half is never voice and the idle frame's payload is undefined (TS 1-B 4.1.2.1).
+    uint8_t voice_halves = nxdn_lich_voice_halves(f->lich);
+    uint8_t facch_halves = (func == 3) ? 0 : (f->facch_ok & (3u ^ voice_halves));
+    uint8_t ran = f->sacch_sr & 0x3F;
+    if (f->sacch_ok) {
+        nxdn_radio_stats.sacch_ok++;
+        if ((rx_ran96 != 0) && (ran != rx_ran96)) {
+            nxdn_radio_stats.other_ran++;
+            sync_gap96(NULL);
+            return;
+        }
+        if (call.active && (ran != call.ran)) {
+            sync_gap96(NULL);
+        }
+    }
+
+    uint8_t msg[9];
+    bool have_sacch_msg = nxdn_sacch_add_rate(&super, f, msg, true);
+    bool stop = have_sacch_msg && stop96(msg);
+    bool have_facch_vcall = false;
+    for (int h = 0; h < 2; h++) {
+        if (facch_halves & (1u << h)) {
+            nxdn_radio_stats.facch_ok++;
+            stop |= stop96(f->facch[h]);
+            have_facch_vcall |= (f->facch[h][0] & 0x3F) == NXDN_MSG_VCALL;
+        }
+    }
+    if (!stop && !f->sacch_ok && (func == 2) && repeat_control96(f, facch_halves)) {
+        // A duplicate clear VCALL on a control-only frame can preserve an already verified call. It cannot
+        // start one, supply a RAN, carry voice or refresh the voice timeout. sacch_add_rate discarded its fragment.
+        return;
+    }
+    if (stop || !f->sacch_ok || ((func == 0) && !have_facch_vcall)) {
+        // A release is authoritative even with damaged SACCH. Without a verified RAN a VCALL may not start speech.
+        // A new non-superframe header without a verified VCALL cannot inherit the previous call, either.
+        sync_gap96(NULL);
+        return;
+    }
+    if ((func == 0) && in_superframe96) {
+        call_end(); // a new header after traffic, even when its IDs equal those of the previous call
+    }
+    heard = true;
+    heard_at = xTaskGetTickCount();
+    if (have_sacch_msg) {
+        vcall96(msg, ran);
+    }
+    for (int h = 0; h < 2; h++) {
+        if (facch_halves & (1u << h)) {
+            vcall96(f->facch[h], ran);
+        }
+    }
+    uint8_t halves = f->halves & voice_halves;
+    if (call.active && (func != 0)) {
+        in_superframe96 = true;
+    }
+    if (call.active && (func == 2) && halves) {
+        last_voice = heard_at;
+        for (int k = 0; k < 4; k++) {
+            if (halves & (1u << (k / 2))) {
+                voice(f->vch[k]);
+            }
+        }
+    }
+    call_publish();
+}
+
 static void on_frame(void *ctx, const nxdn_frame_t *f)
 {
     (void)ctx;
     nxdn_radio_stats.frames++;
+    if (receive96) {
+        on_frame96(f);
+        return;
+    }
     if (!f->lich_ok) {
         nxdn_radio_stats.lich_bad++;
         // If we are coasting in an active call and voice halves are extracted, allow processing
@@ -324,6 +478,17 @@ static const voice_play_cfg_t play_cfg = {
     .count = PCM_FRAMES,
     .start = PLAY_START,
     .start_ms = PLAY_START_MS,
+    .underruns = &nxdn_radio_stats.underruns,
+    .writes = &nxdn_radio_stats.feed_writes,
+    .tap = play_tap,
+};
+
+static const voice_play_cfg_t play_cfg96 = {
+    .frames = pcm,
+    .count = PCM_FRAMES,
+    .start = PLAY_START,
+    .start_ms = PLAY_START_MS,
+    .finish_short = true,
     .underruns = &nxdn_radio_stats.underruns,
     .writes = &nxdn_radio_stats.feed_writes,
     .tap = play_tap,
@@ -417,17 +582,179 @@ static void transmit(void)
     }
 }
 
+/* ---- NXDN96 bench transmit ---- */
+
+// At 4800 symbols/s, 120 ms of training lets the 80 ms AMBE group reach the FIFO before the modem's 30 ms lookahead.
+#define TX96_LEAD_SYMS     576
+#define TX96_DEV_SCALE     ((MODEM_MOD_SCALE_ONE * 2400u + 1944u / 2u) / 1944u) // nominal, not an RF measurement
+#define TX96_MIC_WAIT_MS   100u
+#define TX96_BLOCK_WAIT_MS 95u // the running modem asks for a new block every 30 ms
+#define TX96_DRAIN_MS      240u // FIFO deadline; the two modem halves below can take another 60 ms
+
+// End even if the modem stops asking for data. After the FIFO empties, account for both modem RAM halves.
+static void drain96(void)
+{
+    p25_phy_tx_pad();
+    TickType_t start = xTaskGetTickCount();
+    while (radio_phy_tx96_active() && (p25_phy_tx_level() != 0) &&
+           (xTaskGetTickCount() - start < pdMS_TO_TICKS(TX96_DRAIN_MS))) {
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    start = xTaskGetTickCount();
+    while (radio_phy_tx96_active() && (p25_phy_tx_level() == 0) && (xTaskGetTickCount() - start < pdMS_TO_TICKS(60))) {
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+}
+
+static void transmit96(void)
+{
+    const uint32_t press = tx96_press;
+    if (!tx96_pending || !afrx_ptt_held() || !input_nxdn96_ptt_valid(press) || p25_phy_active()) {
+        goto done;
+    }
+    vocoderReset();
+    afrx_fifo_prepare(tx96_mod_scale);
+    // The physical FIFO already sends one dibit per symbol. Do not use NXDN48's duplicating put().
+    for (int i = 0; i < NXDN_FRAME_SYMS; ++i) {
+        tx_syms[i] = (i & 2) ? 3 : 1;
+    }
+    for (int i = 0; i < TX96_LEAD_SYMS / NXDN_FRAME_SYMS; ++i) {
+        p25_phy_tx_put(tx_syms, NXDN_FRAME_SYMS);
+    }
+    int n = nxdn_tx_begin96(&tx, rx_id96, tx96_dst, rx_ran96,
+                            tx96_individual ? NXDN_CALL_INDIVIDUAL : NXDN_CALL_GROUP, tx_syms);
+    p25_phy_tx_put(tx_syms, n);
+    bool keyed = input_nxdn96_ptt_valid(press) && afrx_ptt_held() && (p25_phy_tx_begin96(press, tx96_frequency) == 0);
+    if (keyed) {
+        int16_t mic[160];
+        unsigned halves = 0, frames = 0;
+        bool ending = false, fault = false;
+        TickType_t start = xTaskGetTickCount();
+        TickType_t last_mic = start;
+        TickType_t last_block = start;
+        uint32_t blocks = p25_phy_tx_blocks;
+        nxdn_tx_stats[0]++;
+        for (;;) {
+            TickType_t now = xTaskGetTickCount();
+            uint32_t sent = p25_phy_tx_blocks;
+            if (sent != blocks) {
+                blocks = sent;
+                last_block = now;
+            }
+            if (p25_phy_tx_underrun != 0 || !radio_phy_tx96_active() ||
+                (now - last_block >= pdMS_TO_TICKS(TX96_BLOCK_WAIT_MS))) {
+                fault = true;
+                break;
+            }
+            ending |= !afrx_ptt_held() || !input_nxdn96_ptt_valid(press) || radio_phy_tx96_press_released();
+            if (ending) {
+                if (!frames && !halves) {
+                    break;
+                }
+                memset(&mic[80 * halves], 0, (2 - halves) * 80 * sizeof(mic[0]));
+            } else if (sound_mic_take(&mic[80 * halves])) {
+                last_mic = now;
+                if (++halves < 2) {
+                    continue;
+                }
+            } else {
+                if (now - last_mic >= pdMS_TO_TICKS(TX96_MIC_WAIT_MS)) {
+                    fault = true;
+                    break;
+                }
+                vTaskDelay(pdMS_TO_TICKS(2));
+                continue;
+            }
+            halves = 0;
+            vocoderEncodeFrame(mic, tx_ambe[frames++]);
+            nxdn_tx_stats[2]++;
+            if (frames == 4) {
+                if (!radio_phy_tx96_active() || p25_phy_tx_underrun || p25_phy_tx_room() < 2 * NXDN_FRAME_SYMS) {
+                    fault = true;
+                    break;
+                }
+                n = nxdn_tx_voice96(&tx, (const uint8_t (*)[9])tx_ambe, tx_syms);
+                p25_phy_tx_put(tx_syms, n);
+                nxdn_tx_stats[1] += 2;
+                frames = 0;
+            }
+        }
+        nxdn_tx_stats[3] = p25_phy_tx_underrun; // exclude idle blocks after TX_REL
+        if (!fault && radio_phy_tx96_active() && p25_phy_tx_room() >= NXDN_FRAME_SYMS + P25_PHY_BLOCK_BYTES * 4 &&
+            !p25_phy_tx_underrun) {
+            n = nxdn_tx_end96(&tx, tx_syms);
+            p25_phy_tx_put(tx_syms, n);
+            drain96();
+        }
+        p25_phy_tx_end();
+    }
+    (void)afrx_fifo_finish(false); // this path already stopped the PHY; restore mic capture and the modulation scale
+done:
+    afrx_ptt(false);
+    tx96_pending = false;
+}
+
 void nxdn_radio_set_target(uint8_t ran, uint16_t src, uint16_t dst, bool individual)
 {
+    taskENTER_CRITICAL();
     tx_ran = ran & 0x3F;
     tx_src = src;
     tx_dst = dst;
     tx_individual = individual;
+    taskEXIT_CRITICAL();
+}
+
+static uint32_t nxdn96_mod_scale(uint32_t frequency)
+{
+    if (!factory_cal_nxdn96_tx_supported(frequency, 254u)) {
+        return 0;
+    }
+    // Preserve the genuine calibration. Limit the requested gain before the byte would clip.
+    const uint32_t bias = factory_cal_mod_bias(frequency) & 0xffu;
+    const uint32_t limit = (256u * MODEM_MOD_SCALE_ONE - 1u) / bias;
+    const uint32_t scale = (limit < TX96_DEV_SCALE) ? limit : TX96_DEV_SCALE;
+    // Bench guard: do not attempt TX if it needs more than 10% reduction from the nominal gain.
+    // Register headroom is not a measurement of actual deviation.
+    return (scale * 10u >= TX96_DEV_SCALE * 9u) ? scale : 0;
+}
+
+bool nxdn_radio_arm96(uint32_t press)
+{
+    tx96_armed = false;
+    // At admission our AF recorder still owns the receive PHY. afrx stops it before transmit96() checks both owners.
+    if (!afrx_running(&ops96_tx) || !input_nxdn96_ptt_valid(press) || p25_phy_tx_active() || !trx_locked() ||
+        !rx_id96 || rx_id96 > 65519u) {
+        return false;
+    }
+    const uint32_t scale = nxdn96_mod_scale(tx96_frequency);
+    if (!scale) {
+        return false;
+    }
+    taskENTER_CRITICAL();
+    tx96_dst = tx_dst;
+    tx96_individual = tx_individual;
+    tx96_press = press;
+    tx96_mod_scale = scale;
+    tx96_armed = (tx_ran == rx_ran96) && (tx_src == rx_id96) && (tx96_dst != 0) &&
+                 (!tx96_individual || (tx96_dst <= 65519u));
+    taskEXIT_CRITICAL();
+    return tx96_armed;
 }
 
 void nxdn_radio_transmit(bool on)
 {
-    afrx_ptt(on);
+    if (!receive96) {
+        afrx_ptt(on);
+    } else if (!on && afrx_running(&ops96_tx)) {
+        tx96_armed = false;
+        afrx_ptt(false);
+    } else if (on && tx96_armed && afrx_running(&ops96_tx)) {
+        tx96_armed = false; // consumed by one press, even if the button went up
+        if (input_nxdn96_ptt_valid(tx96_press)) {
+            tx96_pending = true;
+            afrx_ptt(true);
+        }
+    }
 }
 
 bool nxdn_radio_transmitting(void)
@@ -440,11 +767,27 @@ bool nxdn_radio_transmitting(void)
 // the receiver from scratch: starting, and after transmitting
 static void rx_init(void)
 {
-    nxdn_rx_init(&rx, on_frame, NULL);
+    nxdn_rx_init_rate(&rx, on_frame, NULL, receive96);
+    if (receive96) {
+        rx.sync_gap = sync_gap96;
+    }
     memset(&super, 0, sizeof(super));
     memset(&call, 0, sizeof(call));
     vocoderReset();
     ignored = false;
+    in_superframe96 = false;
+}
+
+static void capture_gap96(void)
+{
+    uint32_t lost = rx.lost_sync;
+    uint32_t hunts = rx.hunts;
+    uint32_t false_locks = rx.false_locks;
+    sync_gap96(NULL);
+    rx_init(); // the old interpolation ring contains samples from before the gap
+    rx.lost_sync = lost + 1;
+    rx.hunts = hunts;
+    rx.false_locks = false_locks;
 }
 
 static void samples(int16_t *x, int n)
@@ -471,7 +814,7 @@ static void samples(int16_t *x, int n)
 
 static void poll(void)
 {
-    if (nxdn_play_frames && ((int32_t)(xTaskGetTickCount() - play_next) >= 0)) { // the flash test
+    if (!receive96 && nxdn_play_frames && ((int32_t)(xTaskGetTickCount() - play_next) >= 0)) { // the flash test
         if (!call.active) {
             call_begin();
             play_next = xTaskGetTickCount();
@@ -518,20 +861,79 @@ static const afrx_ops_t ops = {
     },
 };
 
-void nxdn_radio_start(void)
+// No transmit or data callback, even if a caller outside the channel gate queues a PTT.
+static const afrx_ops_t ops96 = {
+    .bw = AFREC_BW_FLAT,
+    .overlay = OVERLAY_AMBE,
+    .play = &play_cfg96,
+    .rx_init = rx_init,
+    .samples = samples,
+    .capture_gap = capture_gap96,
+    .poll = poll,
+    .end_call = end_call,
+    .stats = {
+        .halves = &nxdn_radio_stats.halves,
+        .missed = &nxdn_radio_stats.missed_halves,
+        .busy_us_max = &nxdn_radio_stats.busy_max_us,
+    },
+};
+
+static const afrx_ops_t ops96_tx = {
+    .bw = AFREC_BW_FLAT,
+    .overlay = OVERLAY_AMBE,
+    .play = &play_cfg96,
+    .rx_init = rx_init,
+    .samples = samples,
+    .capture_gap = capture_gap96,
+    .poll = poll,
+    .end_call = end_call,
+    .transmit = transmit96,
+    .stats = {
+        .halves = &nxdn_radio_stats.halves,
+        .missed = &nxdn_radio_stats.missed_halves,
+        .busy_us_max = &nxdn_radio_stats.busy_max_us,
+    },
+};
+
+static bool nxdn_running(void)
 {
-    if (afrx_start(&ops)) {
-        heard = false;
-        memset(&published, 0, sizeof(published));
+    return afrx_running(&ops) || afrx_running(&ops96) || afrx_running(&ops96_tx);
+}
+
+static bool start(const afrx_ops_t *wanted, bool rate9600, uint8_t ran, uint16_t our_id, uint32_t frequency)
+{
+    if (nxdn_running()) {
+        return afrx_running(wanted);
     }
+    receive96 = rate9600;
+    rx_ran96 = ran;
+    rx_id96 = our_id;
+    tx96_frequency = frequency;
+    tx96_armed = false;
+    tx96_pending = false;
+    heard = false;
+    memset(&published, 0, sizeof(published));
+    return afrx_start(wanted);
+}
+
+bool nxdn_radio_start(bool rate9600, uint8_t ran, uint16_t our_id)
+{
+    return start(rate9600 ? &ops96 : &ops, rate9600, ran, our_id, 0);
+}
+
+bool nxdn_radio_start96_tx(uint8_t ran, uint16_t our_id, uint32_t frequency)
+{
+    return start(&ops96_tx, true, ran, our_id, frequency);
 }
 
 void nxdn_radio_stop(void)
 {
-    if (!afrx_running(&ops)) {
+    if (!nxdn_running()) {
         return;
     }
     afrx_stop();
+    tx96_armed = false;
+    tx96_pending = false;
     call.active = false;
     call_publish();
 }

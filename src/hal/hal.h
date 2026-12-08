@@ -63,13 +63,13 @@ static inline uint32_t irq_save(void)
 {
     uint32_t psr;
 
-    __asm__ volatile("mfcr %0, psr\n\tpsrclr ie, fe" : "=r"(psr));
+    __asm__ volatile("mfcr %0, psr\n\tpsrclr ie, fe" : "=r"(psr) : : "memory");
     return psr;
 }
 
 static inline void irq_restore(uint32_t psr)
 {
-    __asm__ volatile("mtcr %0, psr" : : "r"(psr));
+    __asm__ volatile("mtcr %0, psr" : : "r"(psr) : "memory");
 }
 void systick_init(uint32_t hz);                    // TIMER0, the FreeRTOS tick
 

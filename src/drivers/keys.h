@@ -30,6 +30,7 @@
 #define DM32_KEYS_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 // Keypad keys, one bit each (matrix row * 4 + column, from OpenDM32 keyboard.c KeyboardMatrix[])
 enum {
@@ -60,6 +61,8 @@ enum {
 #define KEYS_BUTTON_PTT 0x04
 
 void keys_init(void);
+bool keys_nxdn96_ptt_down(void); // raw PTT only; safe from a timer interrupt, independent of the keypad rows
+bool keys_firmware_update_consent(void); // local SK2 sample, independent of the programming line
 uint32_t keys_read_keypad(void); // bit (1 << KEYS_x) per key down; takes the LCD bus (the rows are LCD_DB0 - DB4)
 uint32_t
 keys_read_buttons(void); // KEYS_BUTTON_x down; the PTT counts when it stays down, and not while the cable link is busy

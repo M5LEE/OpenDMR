@@ -67,6 +67,7 @@
 
 #define COPY_SECTOR    (FLASH_WINDOW_BASE + FACTORY_CAL_COPY) // the 25Q128 address of the copy
 #define AT_SOURCE      0xFFE // in the copy: 0xFF the factory bytes as they are, SOURCE_DEFAULT the default table
+#define SOURCE_FACTORY 0xFFu
 #define SOURCE_DEFAULT 'D'
 #define CHUNK          128 // the bytes copied at a time (the flash batch programs the sector once)
 
@@ -94,38 +95,51 @@ static const default_field_t DEFAULT_TABLE[] = {
 };
 
 static factory_cal_t cal;
+static uint8_t digital_freq_digit_mask[FACTORY_CAL_BANDS];
+static bool nx96_factory_origin;
 
-static uint32_t bcd_le(const uint8_t *bytes)
+static uint32_t bcd_le(const uint8_t *bytes, bool *decimal)
 {
-    uint32_t bcd = bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+    uint32_t bcd = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) | ((uint32_t)bytes[2] << 16) |
+                   ((uint32_t)bytes[3] << 24);
     uint32_t value = 0;
-
+    *decimal = true;
     for (int i = 0; i < 8; i++) {
-        value = (value * 10) + (bcd >> 28);
+        uint32_t digit = bcd >> 28;
+        *decimal &= (digit <= 9u);
+        value = (value * 10) + digit;
         bcd <<= 4;
     }
     return value;
 }
 
-static bool read_freqs(uint32_t sector, uint32_t at, uint32_t *freqs)
+static bool read_freqs(uint32_t sector, uint32_t at, uint32_t *freqs, uint8_t *decimal_mask)
 {
     uint8_t raw[FACTORY_CAL_POINTS * 4];
 
     if (!flash_read_raw(sector + at, raw, sizeof(raw))) {
         return false;
     }
+    uint8_t mask = 0;
     for (int i = 0; i < FACTORY_CAL_POINTS; i++) {
-        freqs[i] = bcd_le(&raw[i * 4]);
+        bool decimal;
+        freqs[i] = bcd_le(&raw[i * 4], &decimal);
+        if (decimal) {
+            mask |= (uint8_t)(1u << i);
+        }
+    }
+    if (decimal_mask) {
+        *decimal_mask = mask;
     }
     return true;
 }
 
 static bool read_sector(uint32_t sector)
 {
-    if (!read_freqs(sector, AT_UHF_FREQS, cal.freqs[FACTORY_CAL_UHF]) ||
-        !read_freqs(sector, AT_VHF_FREQS, cal.freqs[FACTORY_CAL_VHF]) ||
-        !read_freqs(sector, AT_UHF_TX_FREQS, cal.tx_freqs[FACTORY_CAL_UHF]) ||
-        !read_freqs(sector, AT_VHF_TX_FREQS, cal.tx_freqs[FACTORY_CAL_VHF])) {
+    if (!read_freqs(sector, AT_UHF_FREQS, cal.freqs[FACTORY_CAL_UHF], &digital_freq_digit_mask[FACTORY_CAL_UHF]) ||
+        !read_freqs(sector, AT_VHF_FREQS, cal.freqs[FACTORY_CAL_VHF], &digital_freq_digit_mask[FACTORY_CAL_VHF]) ||
+        !read_freqs(sector, AT_UHF_TX_FREQS, cal.tx_freqs[FACTORY_CAL_UHF], NULL) ||
+        !read_freqs(sector, AT_VHF_TX_FREQS, cal.tx_freqs[FACTORY_CAL_VHF], NULL)) {
         return false;
     }
     if ((cal.freqs[FACTORY_CAL_UHF][0] < UHF_FIRST_MIN) || (cal.freqs[FACTORY_CAL_UHF][0] > UHF_FIRST_MAX) ||
@@ -190,6 +204,7 @@ static bool write_default(void)
 void factory_cal_init(void)
 {
     memset(&cal, 0, sizeof(cal));
+    nx96_factory_origin = false;
     for (uint32_t sector = SEARCH_START; sector < SEARCH_END; sector += SECTOR_SIZE) {
         if (is_table(sector)) {
             cal.valid = true;
@@ -200,6 +215,10 @@ void factory_cal_init(void)
     }
 
     if (cal.valid) {
+        uint8_t source;
+        // The window copy has no independent provenance; do not arm NXDN96 from it alone.
+        // This is separate from the normal calibration selection used by other modes.
+        nx96_factory_origin = flash_read_raw(cal.sector + AT_SOURCE, &source, 1) && source == SOURCE_FACTORY;
         (void)copy_factory(cal.sector);
     } else {
         uint8_t source;
@@ -286,6 +305,33 @@ uint16_t factory_cal_mod_bias(uint32_t frequency)
     uint8_t value = (uint8_t)((sum + (step / 2)) / step);
 
     return (uint16_t)((value << 8) | value);
+}
+
+bool factory_cal_nxdn96_tx_supported(uint32_t frequency, uint8_t max_bias)
+{
+    if (!cal.valid || cal.source != FACTORY_CAL_FROM_FACTORY || !nx96_factory_origin || cal.osc_tune == 0xff ||
+        !((frequency >= 13600000u && frequency <= 17400000u) ||
+          (frequency >= 40000000u && frequency <= 47000000u))) {
+        return false; // no uncalibrated bands or clamped endpoints for bench TX
+    }
+    int band = band_of(frequency);
+    int32_t remainder, step;
+    int index = point_of(frequency, &remainder, &step);
+    uint32_t base = (band == FACTORY_CAL_UHF) ? 40000000u : 13600000u;
+    const uint32_t *grid = cal.freqs[band];
+    const uint8_t *bias = cal.bias[band];
+    const uint8_t *power = cal.power[band];
+    // The existing digital bias and PA interpolation use this fixed grid. Validate the raw points first.
+    for (int i = index; i <= index + 1; ++i) {
+        if (!(digital_freq_digit_mask[band] & (1u << i)) || grid[i] != base + (uint32_t)(i * step) ||
+            !bias[i] || bias[i] == 0xff ||
+            !power[i] || power[i] == 0xff || power[FACTORY_CAL_POINTS + i] == 0xff ||
+            power[FACTORY_CAL_POINTS + i] <= power[i]) {
+            return false;
+        }
+    }
+    unsigned level = factory_cal_mod_bias(frequency) & 0xffu;
+    return level && level <= max_bias;
 }
 
 void factory_cal_pa_drive(uint32_t frequency, uint16_t drive[FACTORY_CAL_LEVELS])

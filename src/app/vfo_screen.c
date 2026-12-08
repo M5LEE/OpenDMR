@@ -208,7 +208,9 @@ void vfo_screen_set_power(uint8_t power)
 void vfo_screen_save(int vfo)
 {
     vfo = (vfo == 1) ? 1 : 0;
-    codeplug_write_vfo(vfo, vfo_screen_vfo(vfo));
+    codeplug_channel_t *v = vfo_screen_vfo(vfo);
+    codeplug_set_vfo_nxdn96_tx(v, false);
+    codeplug_write_vfo(vfo, v);
     dirty[vfo] = false;
 }
 
@@ -314,6 +316,7 @@ static bool tone_scan_step(void)
 
 static void changed(void)
 {
+    codeplug_set_vfo_nxdn96_tx(vfo(), false); // edits and scan steps leave the experiment receive-only
     dirty[vfo_screen_current()] = true;
 }
 
@@ -349,6 +352,7 @@ void vfo_screen_show(void)
 // To the channel screen: the channel as it is in the codeplug, without a TG or timeslot picked on the VFO
 void vfo_screen_leave(void)
 {
+    codeplug_set_vfo_nxdn96_tx(vfo(), false);
     ui_home(); // from the quick menu (VFO --> New Chan): back on this screen, whose enter() sets the VFO home
     set_home_mode(false);
     channel_screen_forget_changes();
@@ -514,6 +518,7 @@ static void scan_begin(int direction)
         ui_key_beep(SOUND_ERROR);
         return;
     }
+    codeplug_set_vfo_nxdn96_tx(v, false);
     digit_entry_stop(&entry);
     editing_tx = false;
     if ((v->rx_freq < low) || (v->rx_freq > high)) {
@@ -545,6 +550,7 @@ static bool scan_step(void)
 
 static void switch_vfo(void)
 {
+    codeplug_set_vfo_nxdn96_tx(vfo(), false);
     settings.current_vfo_number = (uint8_t)(1 - vfo_screen_current());
     settings_changed();
     editing_tx = false;
@@ -555,12 +561,12 @@ static void toggle_mode(void)
 {
     codeplug_channel_t *v = vfo();
 
-    v->mode = codeplug_mode_step(v->mode, 1);
+    codeplug_set_mode(v, codeplug_mode_step(v->mode, 1));
     ui_key_beep((v->mode == CODEPLUG_MODE_FM) ? SOUND_KEY_FIRST_ITEM : SOUND_KEY);
     changed();
 }
 
-// DMR: the timeslot, kept as the manual override (tx_target.c); FM: the bandwidth
+// DMR: manual timeslot; FM: bandwidth; NXDN VFO: temporary receive rate
 static void toggle_ts_or_bandwidth(void)
 {
     codeplug_channel_t *v = vfo();
@@ -570,6 +576,11 @@ static void toggle_ts_or_bandwidth(void)
         compute_radio_channel();
         ui_key_beep((target.timeslot == 2) ? SOUND_KEY_FIRST_ITEM : SOUND_KEY); // back to TS1
         return;
+    }
+    if (v->mode == CODEPLUG_MODE_NXDN) {
+        codeplug_set_vfo_nxdn96(v, !codeplug_channel_nxdn96(v));
+        ui_key_beep(SOUND_KEY);
+        return; // RAM only; do not mark the VFO dirty
     }
     if (v->mode != CODEPLUG_MODE_FM) {
         return; // AM and SSB have their own filters
@@ -940,10 +951,22 @@ static bool handle(const ui_event_t *ev)
     if ((ev->type == UI_EVENT_KEY_PRESS) && (ev->key == UI_KEY_PTT)) {
         char name[16];
 
+        const bool wide = codeplug_channel_nxdn96(vfo());
+        const bool stop_only = wide && scan.active;
+        if (wide && (ev->what != 0 || !ev->ptt_press)) {
+            return false; // a synthetic PTT is not a request for NXDN96 RF
+        }
         scan_stop(&scan);
         digit_entry_stop(&entry);
+        if (stop_only) {
+            return true; // this press only stopped the scan, as on a saved wide channel
+        }
         snprintf(name, sizeof(name), "VFO %c", (vfo_screen_current() == 0) ? 'A' : 'B');
-        tx_screen_open("VFO", name, &radio_ch);
+        if (wide) {
+            tx_screen_open_nxdn96("VFO", name, &radio_ch, ev->ptt_press);
+        } else {
+            tx_screen_open("VFO", name, &radio_ch);
+        }
         return false;
     }
     redraw = handle_event(ev);
@@ -966,7 +989,7 @@ static const char *power_text(const codeplug_channel_t *v)
 {
     return (codeplug_mode_can_transmit(v->mode) && codeplug_frequency_can_transmit(v->tx_freq) &&
             !codeplug_channel_rx_only(v))
-               ? bars_power_label(vfo_power(v))
+               ? bars_power_label(codeplug_channel_nxdn96_tx(v) ? 0 : vfo_power(v))
                : text(TEXT_RX_ONLY);
 }
 
@@ -1178,7 +1201,7 @@ static void draw(void)
 
     vfo_screen_signal(&meter);
     s_meter_draw(S_METER_Y, &meter);
-    bottom.mode = codeplug_mode_name(v->mode);
+    bottom.mode = codeplug_channel_nxdn96(v) ? "NXDN96" : codeplug_mode_name(v->mode);
     bottom.item1 = power_text(v);
     bottom.item2 = ((v->mode == CODEPLUG_MODE_FM) && (v->flag4 & FLAG4_BANDWIDTH_25K)) ? "25K" : "12.5K";
     static char ts_cc[16];
@@ -1188,7 +1211,7 @@ static void draw(void)
         bottom.right = ts_cc; // right aligned
     }
     if (v->mode == CODEPLUG_MODE_NXDN) {
-        bottom.item2 = "6.25K"; // NXDN48
+        bottom.item2 = codeplug_channel_nxdn96(v) ? "12.5K" : "6.25K";
     }
     if (codeplug_mode_is_ssb(v->mode)) {
         bottom.item2 = "3K";

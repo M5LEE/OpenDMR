@@ -42,6 +42,7 @@ typedef struct {
     uint32_t count;                         // its frames
     uint32_t start;                         // frames queued before the playback starts (the decoder's bursts)
     uint32_t start_ms;                      //   and this long since the call's first frame (the bursts' jitter)
+    bool finish_short;                      // drain even when a complete call ended below the start threshold
     volatile uint32_t *underruns;           // counters (or NULL): out of voice while playing (silence played)
     volatile uint32_t *writes;              //   voice blocks written
     void (*tap)(const int16_t *x, int n);   // the voice written (debug taps), or NULL
@@ -61,6 +62,8 @@ int16_t *voice_play_frame(void);
 void voice_play_put(void);
 // The call over: what is queued played out, then the speaker off
 void voice_play_end(void);
+// Drop the old call's software queue, then permit the receiver to prepare another call.
+void voice_play_cut(void);
 // The beeps (sound.c), mixed into the voice: the source on (the speaker turned on if it is off); ready: playing (the
 // amplifier started); a block of 16 samples at a time (false: the last not taken yet; the FIFO paces them); off (the
 // speaker off once no source is left)

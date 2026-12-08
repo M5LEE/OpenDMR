@@ -46,6 +46,7 @@
 void panel_init(void);
 void panel_fill(int x0, int y0, int x1, int y1, uint16_t colour); // straight to the panel, [x0, x1) x [y0, y1)
 void panel_bus_take(void);                                        // the bus is shared with the keypad
+bool panel_bus_try_take(void);                                    // tasks only, no wait
 void panel_bus_give(void);
 
 // Bus writes (the caller holds the bus)

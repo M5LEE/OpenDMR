@@ -184,6 +184,9 @@ static void task_main(void *arg)
                     if (s->missed) {
                         *s->missed += (now - last_half) / pdMS_TO_TICKS(32) - 1;
                     }
+                    if (o->capture_gap) {
+                        o->capture_gap();
+                    }
                 }
                 if (s->halves) {
                     (*s->halves)++;

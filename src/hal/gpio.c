@@ -36,6 +36,8 @@
 
 void RAM_CODE gpio_output(uint32_t pin, bool level)
 {
+    // A timer ISR can clear PA selects on this shared bank. Don't store a pre-ISR copy of DR later.
+    uint32_t psr = irq_save();
     GPIO_INTEN(pin) &= ~GPIO_BIT(pin);
     GPIO_DDR(pin) |= GPIO_BIT(pin);
     if (level) {
@@ -43,6 +45,7 @@ void RAM_CODE gpio_output(uint32_t pin, bool level)
     } else {
         GPIO_DR(pin) &= ~GPIO_BIT(pin);
     }
+    irq_restore(psr);
 }
 
 void RAM_CODE gpio_input(uint32_t pin)
@@ -53,12 +56,16 @@ void RAM_CODE gpio_input(uint32_t pin)
 
 void RAM_CODE gpio_set(uint32_t pin)
 {
+    uint32_t psr = irq_save();
     GPIO_DR(pin) |= GPIO_BIT(pin);
+    irq_restore(psr);
 }
 
 void RAM_CODE gpio_reset(uint32_t pin)
 {
+    uint32_t psr = irq_save();
     GPIO_DR(pin) &= ~GPIO_BIT(pin);
+    irq_restore(psr);
 }
 
 // Pin mux and directions as GPIO_Init(); the power switch is held on, the RF switches off

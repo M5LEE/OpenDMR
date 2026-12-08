@@ -46,6 +46,13 @@ void radio_dmr_rx_on(void);
 // The physical layer transmit (p25_phy.c: P25, NXDN): the transmitter on (low_power: 50 mW, else the channel's power)
 // and kept on, or back to receiving
 void radio_phy_tx(bool on, bool low_power);
+// Guarded NXDN96 bench call: lowest calibrated drive, a physical press, and a time limit in the RF task.
+bool radio_phy_tx96_begin(uint32_t press, uint32_t frequency);
+bool radio_phy_tx96_active(void);
+bool radio_phy_tx96_press_released(void); // latched since key-up, including an edge missed by the input task
+bool radio_phy_tx96_held(uint32_t press); // exact press, PA keyed and no release latched; UI display only
+void radio_phy_tx96_end(void);
+void radio_phy_tx96_watchdog(uint32_t now); // 1 ms ISR safety net; only clears the PA pins
 // the physical layer transmit's DMR bursts (dmr_soft.c): the PA on in the bursts' timeslots only (radio_rf.c)
 void radio_phy_tx_gate(bool on);
 void radio_phy_tx_pa_later(bool on);       // the next radio_phy_tx(true) without the PA (radio_rf.c) ...

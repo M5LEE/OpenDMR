@@ -48,18 +48,14 @@
 
 #define Q             12
 #define ONE           (1 << Q)               // a sample
-#define SPS_NOMINAL   13653                  // 10 / 3 samples a symbol, Q12
+#define SPS_NX48      13653                  // 10 / 3 samples a symbol, Q12
+#define SPS_NX96       6827                  // 5 / 3 samples a symbol, Q12
 #define HUNT_STEP     1365                   // 1/3 sample
 #define HUNT_FINE     171                    // 1/24 sample
 #define TRACK_STEP    683                    // 1/6 sample
 #define HUNT_THRESH   3482                   // 0.85 (Q12): the correlation to take an FSW while hunting
 #define TRACK_THRESH  2458                   // 0.60: ... and while locked (near where it is due)
-#define HUNT_APART    (3 * SPS_NOMINAL)      // candidates this far apart are different peaks
-#define HUNT_SPAN     (NXDN_FRAME_SYMS * SPS_NOMINAL) // looked at after the first over it, for the best ...
-#define HUNT_FAST     3891                   // ... but one of 0.95 or more: only its peak (4 symbols), its frame tried
-#define FAST_SPAN     (4 * SPS_NOMINAL)      // at once. A whole frame cost the call's first frame now and then; that
-                                             // only, a frame's content looking like an FSW (0.88) was taken in a weak
-                                             // signal (-115 dBm) where the FSW was 0.99 (2026-11-21)
+#define HUNT_FAST     3891                   // correlation 0.95: try the frame after only a four-symbol refinement
 #define MAX_MISSES    3      // frames in a row without their FSW: hunting again
 #define MAX_UNCHECKED 2      // frames in a row with their FSW but no CRC holding (frame_decode()): hunting again
 #define PAYLOAD       182
@@ -78,7 +74,7 @@
 static const int8_t fsw[10] = {-3, 1, -3, 3, -3, -3, 3, 3, -1, 3}; // zero mean, sum of squares 74
 #define FSW_NORM2 74
 
-static int16_t lp[NXDN_LP_TAPS]; // Q13
+static int16_t lp48[NXDN_LP_TAPS], lp96[NXDN_LP_TAPS]; // Q13
 static uint8_t pn[PAYLOAD]; // the scrambler's bits: 1 inverts the symbol
 static bool tables_ready;
 
@@ -86,19 +82,17 @@ static bool tables_ready;
 // non-linearity and DC; DMR's and M17's 3-tap equaliser made it worse here); the input low-pass's cut-off
 volatile int nxdn_rx_opt = 1;
 int nxdn_rx_lp_hz = 2000;
+int nxdn96_rx_lp_hz = 2800; // host-only: compared with the same captured signal
 
-static void tables(void)
+static void make_lp(int16_t lp[NXDN_LP_TAPS], int cutoff)
 {
-    if (tables_ready) {
-        return;
-    }
     // a Hamming-windowed sinc at 2000 Hz for 8 kHz, unit gain at DC (1440 Hz before: the symbols' intersymbol
     // interference cost more than the noise let in, 2026-11-21: -110 dBm 0.67 % -> 0.06 %, -115 dBm 0.82 % -> 0.29 %
     // with the levels from the decisions, nxdn/py/tap_ber.py)
     float h[NXDN_LP_TAPS], sum = 0.0f;
     for (int i = 0; i < NXDN_LP_TAPS; i++) {
         float t = (float)i - (NXDN_LP_TAPS - 1) / 2.0f;
-        float fc = (float)nxdn_rx_lp_hz / 8000.0f;
+        float fc = (float)cutoff / (float)NXDN_FS;
         h[i] = (t == 0.0f) ? 2.0f * fc : sinf(2.0f * (float)M_PI * fc * t) / ((float)M_PI * t);
         h[i] *= 0.54f - 0.46f * cosf(2.0f * (float)M_PI * (float)i / (NXDN_LP_TAPS - 1));
         sum += h[i];
@@ -107,6 +101,15 @@ static void tables(void)
         float q = h[i] / sum * (float)(1 << LP_SHIFT);
         lp[i] = (int16_t)((q >= 0.0f) ? (q + 0.5f) : (q - 0.5f));
     }
+}
+
+static void tables(void)
+{
+    if (tables_ready) {
+        return;
+    }
+    make_lp(lp48, nxdn_rx_lp_hz);
+    make_lp(lp96, nxdn96_rx_lp_hz);
     // TS 1-A 4.6: S8 .. S0 from 0 1 1 1 0 0 1 0 0; out S0, S0 ^ S4 shifted in at S8
     uint16_t s = 0x0E4; // bit k = S_k
     for (int i = 0; i < PAYLOAD; i++) {
@@ -120,13 +123,19 @@ static void tables(void)
 
 void nxdn_rx_init(nxdn_rx *r, nxdn_frame_cb cb, void *ctx)
 {
+    nxdn_rx_init_rate(r, cb, ctx, false);
+}
+
+void nxdn_rx_init_rate(nxdn_rx *r, nxdn_frame_cb cb, void *ctx, bool nx96)
+{
     tables();
     memset(r, 0, sizeof(*r));
     fsk4_ring_init(&r->ring, r->buf, NXDN_RING);
-    fsk4_fir_init(&r->lp, lp, r->hist, NXDN_LP_TAPS, LP_SHIFT);
+    fsk4_fir_init(&r->lp, nx96 ? lp96 : lp48, r->hist, NXDN_LP_TAPS, LP_SHIFT);
     r->cb = cb;
     r->ctx = ctx;
-    r->period = SPS_NOMINAL;
+    r->nominal = nx96 ? SPS_NX96 : SPS_NX48;
+    r->period = r->nominal;
     r->polarity = 1;
     r->deemph_q4 = 0; // flat discriminator (AFREC_BW_FLAT: no de-emphasis undone)
     r->hunt_first = -1;
@@ -385,23 +394,30 @@ static bool frame_decode(const nxdn_rx *r, int32_t t0, int polarity, int32_t c, 
         f.lich = (uint8_t)((f.lich << 1) | lb[k]);
     }
     f.lich_ok = ((lb[0] ^ lb[1] ^ lb[2] ^ lb[3]) == lb[7]);
-    bool can_coast = (r->state == 1) && (r->last_lich >= 0) && is_superframe((uint8_t)r->last_lich) &&
+    bool rate9600 = (r->nominal == SPS_NX96);
+    bool can_coast = !rate9600 && (r->state == 1) && (r->last_lich >= 0) && is_superframe((uint8_t)r->last_lich) &&
                      (r->coasted < COAST_FRAMES_MAX);
     int rf = NXDN_LICH_RF(f.lich);
     bool lich_traffic = f.lich_ok && ((rf == 1) || (rf == 2));
     if (lich_traffic || can_coast) { // traffic: SACCH + two halves
         f.sacch_ok = sacch(&p[LICH_SYMS], &f.sacch_sr, &f.sacch_data);
         int option = lich_traffic ? NXDN_LICH_OPTION(f.lich) : NXDN_LICH_OPTION(r->last_lich);
+        unsigned voice = nxdn_lich_voice_halves(f.lich);
+        unsigned func = NXDN_LICH_FUNC(f.lich);
         for (int h = 0; h < 2; h++) {
+            if (rate9600 && ((func == 1) || (func == 3))) {
+                break; // user data or idle FACCH1: no VCH or control messages here
+            }
             const int16_t *half = &p[LICH_SYMS + SACCH_SYMS + h * 2 * VCH_SYMS];
+            bool is_voice_half = (voice & (1u << h)) != 0;
             bool is_facch = false;
-            if (option != 3) { // FACCH1 in both (0) or in one (1, 2: which one told by its CRC)
+            if (rate9600 ? !is_voice_half : (option != 3)) {
                 is_facch = facch1(half, f.facch[h]);
                 if (is_facch) {
                     f.facch_ok |= (uint8_t)(1u << h);
                 }
             }
-            if ((option == 3) || ((option != 0) && !is_facch)) {
+            if (rate9600 ? is_voice_half : ((option == 3) || ((option != 0) && !is_facch))) {
                 f.halves |= (uint8_t)(1u << h);
                 vch(half, f.vch[2 * h]);
                 vch(half + VCH_SYMS, f.vch[2 * h + 1]);
@@ -426,7 +442,7 @@ static void candidate(nxdn_rx *r, int32_t t, int32_t c)
 {
     int worst = 0;
     for (int i = 0; i < r->ncand; i++) {
-        if ((t - r->cand_t[i]) < HUNT_APART) { // the same peak: the better of the two
+        if ((t - r->cand_t[i]) < 3 * r->nominal) { // the same peak: the better of the two
             if (iabs(c) > iabs(r->cand_c[i])) {
                 r->cand_t[i] = t;
                 r->cand_c[i] = c;
@@ -451,6 +467,7 @@ static void candidate(nxdn_rx *r, int32_t t, int32_t c)
 static void process(nxdn_rx *r)
 {
     int32_t have = (int32_t)(r->ring.n << Q);
+    int32_t nominal = r->nominal;
     int32_t span = 9 * r->period + 3 * ONE; // what an FSW needs from its start
     int32_t oldest = have - ((NXDN_RING - 8) << Q);
 
@@ -463,19 +480,19 @@ static void process(nxdn_rx *r)
                 r->hunt_t = oldest;
                 r->hunt_first = -1;
             }
-            while ((r->hunt_t + span + 2 * SPS_NOMINAL) < have) {
+            while ((r->hunt_t + span + 2 * nominal) < have) {
                 if ((r->hunt_first >= 0) && (r->hunt_t > r->hunt_end)) {
                     break;
                 }
-                int32_t c = corr(r, r->hunt_t, SPS_NOMINAL, HUNT_THRESH);
+                int32_t c = corr(r, r->hunt_t, nominal, HUNT_THRESH);
                 if (iabs(c) >= HUNT_THRESH) {
                     if (r->hunt_first < 0) {
                         r->hunt_first = r->hunt_t;
-                        r->hunt_end = r->hunt_t + HUNT_SPAN;
+                        r->hunt_end = r->hunt_t + NXDN_FRAME_SYMS * nominal;
                         r->ncand = 0;
                     }
-                    if ((iabs(c) >= HUNT_FAST) && (r->hunt_end > r->hunt_t + FAST_SPAN)) {
-                        r->hunt_end = r->hunt_t + FAST_SPAN;
+                    if ((iabs(c) >= HUNT_FAST) && (r->hunt_end > r->hunt_t + 4 * nominal)) {
+                        r->hunt_end = r->hunt_t + 4 * nominal;
                     }
                     candidate(r, r->hunt_t, c);
                 }
@@ -488,7 +505,7 @@ static void process(nxdn_rx *r)
             for (int i = 0; i < r->ncand; i++) {
                 int32_t t = r->cand_t[i], best = iabs(r->cand_c[i]);
                 for (int32_t d = -HUNT_STEP; d <= HUNT_STEP; d += HUNT_FINE) {
-                    int32_t c = corr(r, t + d, SPS_NOMINAL, 0);
+                    int32_t c = corr(r, t + d, nominal, 0);
                     if (iabs(c) > best) {
                         best = iabs(c);
                         r->cand_t[i] = t + d;
@@ -497,7 +514,7 @@ static void process(nxdn_rx *r)
                 }
             }
             r->state = 2;
-            r->period = SPS_NOMINAL;
+            r->period = nominal;
             r->misses = 0;
             r->hunts++;
             r->hunt_first = -1;
@@ -510,7 +527,7 @@ static void process(nxdn_rx *r)
             for (int i = 1; i < r->ncand; i++) {
                 last = (r->cand_t[i] > last) ? r->cand_t[i] : last;
             }
-            if ((last + (NXDN_FRAME_SYMS + 1) * SPS_NOMINAL + 4 * ONE) >= have) {
+            if ((last + (NXDN_FRAME_SYMS + 1) * nominal + 4 * ONE) >= have) {
                 return;
             }
             int order[NXDN_CANDIDATES] = {0}, n = r->ncand;
@@ -565,6 +582,9 @@ static void process(nxdn_rx *r)
             r->hunt_t = oldest;
             r->hunt_first = -1;
             r->lost_sync++;
+            if (r->sync_gap) {
+                r->sync_gap(r->ctx);
+            }
             continue;
         }
         int32_t bt = r->t0, bc = -ONE;
@@ -579,10 +599,10 @@ static void process(nxdn_rx *r)
             // the symbol period follows where the FSWs are found (the transmitter's clock against ours)
             int32_t err = bt - r->t0;
             r->period += err / 640; // 0.3 / 192
-            if (r->period < SPS_NOMINAL - SPS_NOMINAL / 100) {
-                r->period = SPS_NOMINAL - SPS_NOMINAL / 100;
-            } else if (r->period > SPS_NOMINAL + SPS_NOMINAL / 100) {
-                r->period = SPS_NOMINAL + SPS_NOMINAL / 100;
+            if (r->period < nominal - nominal / 100) {
+                r->period = nominal - nominal / 100;
+            } else if (r->period > nominal + nominal / 100) {
+                r->period = nominal + nominal / 100;
             }
             r->t0 = bt;
             r->misses = 0;
@@ -607,14 +627,19 @@ static void process(nxdn_rx *r)
                 continue;
             }
             deliver(r, &f);
-        } else if (++r->misses >= MAX_MISSES) {
-            r->state = 0;
-            r->hunt_t = r->t0;
-            r->hunt_first = -1;
-            r->last_lich = -1;
-            r->coasted = 0;
-            r->lost_sync++;
-            continue;
+        } else {
+            if ((++r->misses == 1) && r->sync_gap) {
+                r->sync_gap(r->ctx);
+            }
+            if (r->misses >= MAX_MISSES) {
+                r->state = 0;
+                r->hunt_t = r->t0;
+                r->hunt_first = -1;
+                r->last_lich = -1;
+                r->coasted = 0;
+                r->lost_sync++;
+                continue;
+            }
         }
         r->t0 += NXDN_FRAME_SYMS * r->period;
     }
@@ -664,10 +689,29 @@ bool nxdn_msg_call(const uint8_t *msg, int len, uint8_t *type, uint16_t *src, ui
 
 bool nxdn_sacch_add(nxdn_sacch_super *s, const nxdn_frame_t *f, uint8_t msg[9])
 {
-    if (!f->sacch_ok || (NXDN_LICH_FUNC(f->lich) != 2)) {
+    return nxdn_sacch_add_rate(s, f, msg, false);
+}
+
+bool nxdn_sacch_add_rate(nxdn_sacch_super *s, const nxdn_frame_t *f, uint8_t msg[9], bool rate9600)
+{
+    unsigned func = NXDN_LICH_FUNC(f->lich);
+    // The alternate NXDN96 EHR FACCH1 frames can also carry a SACCH superframe part (TS 1-B 4.1.2.1).
+    if (!f->sacch_ok || ((func != 2) && !(rate9600 && (func == 3)))) {
+        if (rate9600) {
+            s->got = 0;
+        }
         return false;
     }
     int part = 3 - (f->sacch_sr >> 6); // structure 3: the first part
+    if (rate9600) {
+        uint8_t ran = f->sacch_sr & 0x3F;
+        if (part == 0) {
+            s->ran = ran;
+        } else if ((s->ran != ran) || (s->got != (uint8_t)((1u << part) - 1u))) {
+            s->got = 0;
+            return false;
+        }
+    }
     if (part == 0) {
         s->got = 0;
     }
@@ -822,13 +866,18 @@ static uint32_t vcall_part(const uint8_t vcall[10], int k)
     return v;
 }
 
-// a frame of the message in both FACCH1s, the single SACCH (structure 00) with its first 18 bits
-static int tx_facch_frame(nxdn_tx *t, const uint8_t msg[10], uint8_t *out)
+static void tx_facch_pair(uint8_t lich, uint8_t sr, uint32_t sacch, const uint8_t msg[10], uint8_t *out)
 {
     uint8_t mid[144];
     nxdn_tx_facch1(msg, mid);
     memcpy(&mid[72], mid, 72);
-    nxdn_tx_frame(NXDN_LICH_FIRST, t->ran, vcall_part(msg, 0), mid, out);
+    nxdn_tx_frame(lich, sr, sacch, mid, out);
+}
+
+// NXDN48: a frame of the message in both FACCH1s, the single SACCH (structure 00) with its first 18 bits.
+static int tx_facch_frame(nxdn_tx *t, const uint8_t msg[10], uint8_t *out)
+{
+    tx_facch_pair(NXDN_LICH_FIRST, t->ran, vcall_part(msg, 0), msg, out);
     return NXDN_FRAME_SYMS;
 }
 
@@ -861,4 +910,42 @@ int nxdn_tx_end(nxdn_tx *t, uint8_t *out)
     uint8_t rel[10];
     nxdn_msg_tx_rel(rel, t->type, t->src, t->dst);
     return tx_facch_frame(t, rel, out);
+}
+
+// TS 1-B 4.1.2.1; TS 2-B Table 6.7-12. The non-superframe SACCH carries IDLE; VCALL/TX_REL are in FACCH1.
+#define NXDN_SACCH_IDLE       (0x10u << 10)
+#define NXDN_LICH_SF_FACCH   0x50
+
+int nxdn_tx_begin96(nxdn_tx *t, uint16_t src, uint16_t dst, uint8_t ran, uint8_t type, uint8_t *out)
+{
+    memset(t, 0, sizeof(*t));
+    t->src = src;
+    t->dst = dst;
+    t->ran = ran & 0x3F;
+    t->type = type;
+    msg_call(t->vcall, NXDN_MSG_VCALL, type, 2, src, dst); // 9600 EHR, clear
+    for (int i = 0; i < NXDN96_PREAMBLE_SYMS - NXDN_PREAMBLE_SYMS; ++i) {
+        out[i] = (i & 2) ? 3 : 1; // extended preamble training: +3, +3, -3, -3
+    }
+    nxdn_tx_preamble(&out[NXDN96_PREAMBLE_SYMS - NXDN_PREAMBLE_SYMS]);
+    tx_facch_pair(NXDN_LICH_FIRST, t->ran, NXDN_SACCH_IDLE, t->vcall, &out[NXDN96_PREAMBLE_SYMS]);
+    return NXDN96_PREAMBLE_SYMS + NXDN_FRAME_SYMS;
+}
+
+int nxdn_tx_voice96(nxdn_tx *t, const uint8_t ambe[4][9], uint8_t *out)
+{
+    nxdn_tx_voice(t, ambe, out); // the first/third SACCH fragment and four VCHs
+    int part = (int)(t->frames % 4);
+    tx_facch_pair(NXDN_LICH_SF_FACCH, (uint8_t)(((3 - part) << 6) | t->ran),
+                  vcall_part(t->vcall, part), t->vcall, &out[NXDN_FRAME_SYMS]);
+    t->frames++;
+    return 2 * NXDN_FRAME_SYMS;
+}
+
+int nxdn_tx_end96(nxdn_tx *t, uint8_t *out)
+{
+    uint8_t rel[10];
+    nxdn_msg_tx_rel(rel, t->type, t->src, t->dst); // no voice option in TX_REL
+    tx_facch_pair(NXDN_LICH_FIRST, t->ran, NXDN_SACCH_IDLE, rel, out);
+    return NXDN_FRAME_SYMS;
 }

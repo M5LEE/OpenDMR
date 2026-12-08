@@ -71,6 +71,40 @@ void keys_init(void)
     gpio_input(PIN_PTT);
 }
 
+bool RAM_CODE keys_nxdn96_ptt_down(void)
+{
+    return (GPIO_EXT(PIN_PTT) & GPIO_BIT(PIN_PTT)) == 0;
+}
+
+// The caller holds the LCD bus and has masked interrupts. Select the already-high GPIO outputs
+// (pins_init(), also left high by keys_read_keypad()), settle, then sample the side key away from LCD traffic.
+static bool side_with_idle_rows(uint32_t pins)
+{
+    const uint32_t rows = (GPIO_BIT(PIN_KEYPAD_ROW4) << 1) - GPIO_BIT(PIN_KEYPAD_ROW0);
+    uint32_t mux = IO_DIPLEX2;
+    if ((mux & ROWS_AS_GPIO) || (GPIO_DR(PIN_KEYPAD_ROW0) & rows) != rows ||
+        (GPIO_DDR(PIN_KEYPAD_ROW0) & rows) != rows) {
+        return false;
+    }
+    IO_DIPLEX2 = mux | ROWS_AS_GPIO;
+    settle();
+    bool held = (GPIO_EXT(PIN_PTT) & pins) == 0; // SK2 and PTT are both on GPIO bank B
+    IO_DIPLEX2 = mux;
+    return held;
+}
+
+bool keys_firmware_update_consent(void)
+{
+    if (!panel_bus_try_take()) {
+        return false;
+    }
+    uint32_t psr = irq_save();
+    bool held = side_with_idle_rows(GPIO_BIT(PIN_KEY_4));
+    irq_restore(psr);
+    panel_bus_give();
+    return held;
+}
+
 uint32_t keys_read_buttons(void)
 {
     static bool ptt_down = false;

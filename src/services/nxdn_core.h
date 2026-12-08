@@ -50,6 +50,13 @@ extern int nxdn_rx_lp_hz;
 #define NXDN_LICH_FUNC(l)   (((l) >> 3) & 3)  // 2 SACCH superframe, 0 SACCH non-superframe, 3 idle
 #define NXDN_LICH_OPTION(l) (((l) >> 1) & 3)  // 3 voice in both halves, 0 FACCH1 in both, 1 / 2 one each
 
+// The option bits are in air order. Return a mask with bit 0 for the first half.
+static inline uint8_t nxdn_lich_voice_halves(uint8_t lich)
+{
+    unsigned option = NXDN_LICH_OPTION(lich);
+    return (uint8_t)(((option & 1u) << 1) | (option >> 1));
+}
+
 #define NXDN_MSG_VCALL   0x01
 #define NXDN_MSG_TX_REL  0x08
 
@@ -85,11 +92,13 @@ typedef struct {
     int ncand;                   // the best peaks over the threshold, apart (state 2: told by decoding)
     int32_t cand_t[NXDN_CANDIDATES], cand_c[NXDN_CANDIDATES]; // their times, correlations (Q12, signed)
     int32_t t0;                  // locked: the next frame's FSW start
-    int32_t period;              // per symbol (10 / 3 samples nominal)
+    int32_t nominal;             // 10 / 3 (NXDN48) or 5 / 3 (NXDN96) samples per symbol, Q12
+    int32_t period;              // tracked samples per symbol, Q12
     int misses;                  // locked: frames in a row without their FSW
     int unchecked;               //   ... with their FSW, but no CRC holding
     int polarity;                // +1 / -1
     nxdn_frame_cb cb;
+    void (*sync_gap)(void *ctx);  // optional: called before any following frames after a missing FSW or ring gap
     void *ctx;
     // coasting and call tracking
     int8_t last_lich;            // last valid LICH received (-1: none)
@@ -100,6 +109,7 @@ typedef struct {
 } nxdn_rx;
 
 void nxdn_rx_init(nxdn_rx *r, nxdn_frame_cb cb, void *ctx);
+void nxdn_rx_init_rate(nxdn_rx *r, nxdn_frame_cb cb, void *ctx, bool nx96);
 // 8 kHz discriminator samples in; every frame found goes to the callback (from within this call)
 void nxdn_rx_samples(nxdn_rx *r, const int16_t *x, int count);
 
@@ -109,10 +119,12 @@ bool nxdn_msg_call(const uint8_t *msg, int len, uint8_t *type, uint16_t *src, ui
 
 // The SACCH superframe: the 4 SACCH parts of 18 bits gathered into a 9-byte message (true when the 4th came)
 typedef struct {
-    uint8_t got;     // bit per part (0 the first)
+    uint8_t got; // bit per part (0 the first)
+    uint8_t ran; // NXDN96: all four fragments must come from the same RAN
     uint32_t parts[4];
 } nxdn_sacch_super;
 bool nxdn_sacch_add(nxdn_sacch_super *s, const nxdn_frame_t *f, uint8_t msg[9]);
+bool nxdn_sacch_add_rate(nxdn_sacch_super *s, const nxdn_frame_t *f, uint8_t msg[9], bool rate9600);
 
 /* ---- transmit (TS 1-A 4.4 - 4.6; nxdn/py/tx.py the same in Python): symbols as dibits, +3 1, +1 0, -1 2, -3 3 ---- */
 
@@ -145,5 +157,11 @@ typedef struct {
 int nxdn_tx_begin(nxdn_tx *t, uint16_t src, uint16_t dst, uint8_t ran, uint8_t type, uint8_t *out); // 12 + 192
 int nxdn_tx_voice(nxdn_tx *t, const uint8_t ambe[4][9], uint8_t *out);                // 192
 int nxdn_tx_end(nxdn_tx *t, uint8_t *out);                                           // 192
+
+// Conventional NXDN96 EHR: each 80 ms of AMBE+2 is one 40 ms VCH frame and one 40 ms FACCH1 frame.
+#define NXDN96_PREAMBLE_SYMS 24
+int nxdn_tx_begin96(nxdn_tx *t, uint16_t src, uint16_t dst, uint8_t ran, uint8_t type, uint8_t *out); // 24 + 192
+int nxdn_tx_voice96(nxdn_tx *t, const uint8_t ambe[4][9], uint8_t *out);                            // 384
+int nxdn_tx_end96(nxdn_tx *t, uint8_t *out);                                                       // 192
 
 #endif

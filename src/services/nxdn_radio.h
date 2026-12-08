@@ -32,21 +32,25 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// The NXDN48 receiver (nxdn/README.md): the HR_C7000's FM recording (its AF input, the FD6818's discriminator with
+// NXDN48 and NXDN96 EHR receive: the HR_C7000's FM recording (its AF input, the FD6818's discriminator with
 // the DMR settings) read every 32 ms, demodulated and decoded in software (nxdn_core.c), the voice through our AMBE+2
 // vocoder to the prompt path (the baseband stays in FM). Started by radio.c on an NXDN channel, once the RF and the
-// modem are set up as for DMR. Transmit: the mic through our AMBE+2 encoder, the symbols through the P25 physical
-// layer's transmit (nxdn_radio.c).
+// the modem are set up as for DMR. The mic goes through our AMBE+2 encoder, then the symbols through the P25 physical
+// layer's transmit FIFO (nxdn_radio.c); NXDN96 requires an explicit simplex-VFO opt-in.
 
 typedef struct {
     bool active;   // a call is being received
+    bool rate9600; // NXDN96; uses the same 20 ms EHR voice frames as NXDN48
     uint8_t type;  // VCALL call type: 0 broadcast, 1 group, 4 individual ...
     uint8_t ran;   // the SACCH's RAN
     uint16_t src;  // 0: not known yet
     uint16_t dst;  // the group or the unit called
 } nxdn_call_t;
 
-void nxdn_radio_start(void);
+// Bind the NXDN96 receive RAN and ID to the channel actually tuned.
+bool nxdn_radio_start(bool rate9600, uint8_t ran, uint16_t our_id);
+bool nxdn_radio_start96_tx(uint8_t ran, uint16_t our_id, uint32_t frequency);
+bool nxdn_radio_arm96(uint32_t press); // radio task: once per admitted physical PTT on the opted-in memory or VFO
 void nxdn_radio_stop(void);
 bool nxdn_radio_call(nxdn_call_t *out);        // the call now (false: none)
 bool nxdn_radio_heard_within(uint32_t ms);     // a frame decoded lately (scan)

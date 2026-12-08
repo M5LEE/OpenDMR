@@ -29,8 +29,13 @@
 #ifndef DM32_INPUT_H
 #define DM32_INPUT_H
 
+#include <stdint.h>
+#include <stdbool.h>
+
 // The input service: the input task scans the keys every 10 ms (the keypad rows are LCD lines: no interrupt), reads
 // the rotary count, checks the battery and the minute, and posts the UI events (ui.h) for what changed.
 void input_start(void);
+uint32_t input_manual_ptt_token(void); // nonzero for this debounced physical press; zero when released or cable busy
+bool input_nxdn96_ptt_valid(uint32_t press); // the same fresh physical press, with no contradictory UART evidence
 
 #endif

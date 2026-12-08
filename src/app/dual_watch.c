@@ -272,6 +272,7 @@ static void load_path(int i)
         snprintf(p->name, sizeof(p->name), "VFO %c", (n == 1) ? 'B' : 'A');
     }
     p->talk_group = 9; // as the VFO screen when nothing is set
+    codeplug_set_vfo_nxdn96_tx(&p->channel, false); // receive-only on both watch paths
     if ((p->channel.mode != CODEPLUG_MODE_DMR) && (p->channel.mode != CODEPLUG_MODE_P25)) {
         return;
     }

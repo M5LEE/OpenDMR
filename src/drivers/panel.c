@@ -51,6 +51,11 @@ void panel_bus_take(void)
     }
 }
 
+bool panel_bus_try_take(void)
+{
+    return bus_mutex && (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) && xSemaphoreTake(bus_mutex, 0);
+}
+
 void panel_bus_give(void)
 {
     if (bus_mutex && (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING)) {
